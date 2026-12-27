@@ -98,6 +98,10 @@ The library sees the system's C library, the program FTLC's. Each keeps its own 
   as `RTLD_DEFAULT`, and `dladdr` gives the file and base but no symbol name.
 - `long` is 64 bits in an FTLC program on Windows and 32 bits in a native DLL: declare a DLL's `long` parameters and
   results as `int` (or `int32_t`) on the FTLC side.
+- On x64, fixed-signature imports can pass and return plain C structures by value.
+  Both sides must agree on field sizes, alignment and offsets. Use fixed-width fields.
+  This excludes unions, packed structures, bit fields, function pointers and structures
+  with over 16-byte alignment. Exports still take only scalar arguments and results.
 - Windows 7 or later (Windows 7 with update KB2533623, for the search order above).
 
 ## Limits

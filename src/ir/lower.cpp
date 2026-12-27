@@ -488,6 +488,8 @@ class Lowerer {
         if (!undefined.empty()) uncallable = never_taken(sh, mod, seen, undefined);
         for (auto [g, u] : undefined) {
             Function* irf = LowerShared::node_of(g).irf;
+            // The Windows by-value adapter has a body. Its raw declaration is the host import.
+            if (target_os_windows && !irf->blocks.empty() && prog.host_names.contains(g)) continue;
             if (uncallable.contains(g) && !elsewhere(irf)) {
                 trap_body(irf);
                 mod.funcs.push_back(irf);

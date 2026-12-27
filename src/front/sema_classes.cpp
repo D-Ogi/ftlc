@@ -3481,7 +3481,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                 if (alignas_tok_ >= ds.from && alignas_tok_ < pos_ && !in_runtime())
                     fatal(toks_[alignas_tok_].loc(), "'alignas' cannot be applied to a bit-field");
                 u32 unit = ft->size * 8;
-                if (!fname && cxx()) sd->unnamed_bits.push_back({u32(sd->fields.size()), w});
+                if (!fname && (cxx() || target_os_windows)) sd->unnamed_bits.push_back({u32(sd->fields.size()), w});
                 if (!in_bits) bit_pos = u64{off} * 8;
                 in_bits = true;
                 if (sd->is_union) bit_pos = 0;
