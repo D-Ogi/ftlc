@@ -219,6 +219,12 @@ struct IncludeFiles {
         String n(name);
         if (at) *at = -1;
         if (n.empty()) return "";
+#if defined(__ftl_windows__)
+        std::ranges::replace(n, '\\', '/');
+        if (n.size() >= 3 && n[1] == ':' && n[2] == '/'
+            && ((n[0] >= 'A' && n[0] <= 'Z') || (n[0] >= 'a' && n[0] <= 'z')))
+            return exists(n) ? n : "";
+#endif
         if (n[0] == '/') return exists(n) ? n : "";
         if (!angle && from < 0)
             if (String path = dir + n; exists(path)) return path;

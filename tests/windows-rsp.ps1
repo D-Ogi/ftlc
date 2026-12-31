@@ -88,6 +88,18 @@ int main(void) { printf("%s %d\n", LABEL, CODE + LOCAL); }
     if ($LASTEXITCODE -ne 0) { throw 'Compilation using @build.rsp failed' }
     $result = & .\bin.v1\result.exe
     if ($LASTEXITCODE -ne 0 -or $result -ne 'Palo Alto\Test 43') { throw "Unexpected @-file output. $result" }
+
+    # A drive-qualified include does not have a containing-directory prefix.
+    $absolute = Join-Path $root 'SDK headers\value.h'
+    @"
+#include <$absolute>
+#if CODE != 42
+#error Wrong header
+#endif
+int main(void) { return 0; }
+"@ | Set-Content -LiteralPath 'bin.v1\absolute.c' -Encoding ascii
+    & $Compiler -c 'bin.v1\absolute.c' -o 'bin.v1\absolute.o'
+    if ($LASTEXITCODE -ne 0) { throw 'Absolute Windows include failed' }
 } finally {
     $ErrorActionPreference = 'Stop'
     Pop-Location
