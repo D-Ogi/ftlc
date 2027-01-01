@@ -31,6 +31,9 @@ static inline void _mm_prefetch(const char* p, int hint) {
     case 7: __builtin_prefetch(p,1,3); break;
     }
 }
+/* Match clang-cl on x64. These constrain the compiler without a hardware fence. */
+static inline void _ReadBarrier(void) { __atomic_signal_fence(__ATOMIC_SEQ_CST); }
+static inline void _WriteBarrier(void) { __atomic_signal_fence(__ATOMIC_SEQ_CST); }
 static inline void _ReadWriteBarrier(void) { __atomic_signal_fence(__ATOMIC_SEQ_CST); }
 static inline void __faststorefence(void) { _mm_mfence(); }
 static inline unsigned int __popcnt(unsigned int x) { return __builtin_popcount(x); }

@@ -14,6 +14,11 @@ provider = r"""
 #if defined(SYS_kcmp) || defined(__NR_kcmp) || defined(SYS_read) || defined(__NR_openat2)
 #error Unexpected Linux syscall number
 #endif
+int read_twice(int *p) { int x = *p; _ReadBarrier(); return x + *p; }
+void store_twice(int *p) { *p = 1; _WriteBarrier(); *p = 2; }
+int read_write(int *p) { int x = *p; _ReadWriteBarrier(); return x + *p; }
+int read_control(int *p) { return *p + *p; }
+void store_control(int *p) { *p = 1; *p = 2; }
 void query(int *out, int leaf, int sub) { __cpuidex(out, leaf, sub); }
 void basic(int *out, int leaf) { __cpuid(out, leaf); }
 void flush(void *p) { _mm_clflush(p); __faststorefence(); }
@@ -135,3 +140,14 @@ with tempfile.TemporaryDirectory(prefix="ftlc cpu ") as folder:
                 raise RuntimeError(f"{opt}: missing {insn}")
         if opt == "-O3" and len(re.findall(r"\scpuid\b", code)) != 2:
             raise RuntimeError("expected one cpuid per inlined query")
+        if opt == "-O3":
+            for name, count in (("read_twice", 2), ("store_twice", 2), ("read_write", 2),
+                                ("read_control", 1), ("store_control", 1)):
+                body = code.split("<" + name + ">:", 1)[1].split("retq", 1)[0]
+                if re.search(r"\b(?:[lms]fence|lock|callq?)\b", body):
+                    raise RuntimeError(f"{name}: expected only a compiler barrier")
+                # Count data memory operands and exclude stack accesses and address arithmetic.
+                accesses = [line for line in body.splitlines()
+                            if re.search(r"\(%(?!rsp|rbp)r\w+\)", line) and "lea" not in line]
+                if len(accesses) != count:
+                    raise RuntimeError(f"{name}: expected {count} memory accesses, got {body}")
