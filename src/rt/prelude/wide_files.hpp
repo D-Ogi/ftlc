@@ -137,7 +137,7 @@ template <class C, class Tr> class basic_filebuf : public basic_streambuf<C, Tr>
     bool end = false;
     for (; bn == __b && !end && r != codecvt_base::error; want = 1) {
       if (want > 0) {
-        long n = __xe + want > x + filebuf::__bs ? -1 : __ftl_retry([&] { return ::read(__f.__fd, __xe, (unsigned long)want); });
+        long n = __xe + want > x + filebuf::__bs ? -1 : __ftl_file_read(__f.__fd, __xe, (unsigned long)want);
         if (n < 0) return __ftl_file_fail("basic_filebuf::underflow error reading the file"), Tr::eof();
         end = !n, __xe += n;
         if (__f.__fpos >= 0) __f.__fpos += n;

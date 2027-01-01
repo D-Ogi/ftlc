@@ -1818,11 +1818,26 @@ long read(int, void*, unsigned long);
 long write(int, const void*, unsigned long);
 long lseek(int, long, int);
 int close(int);
+#if defined(_WIN64)
+inline long __ftl_file_read(int fd, void* p, unsigned long n) { return _read(fd, p, (unsigned)n); }
+inline long __ftl_file_write(int fd, const void* p, unsigned long n) {
+  return _write(fd, p, n > 0x7fffffff ? 0x7fffffff : (unsigned)n);
+}
+inline long __ftl_file_seek(int fd, long off, int dir) { return _lseeki64(fd, off, dir); }
+#else
 template <class F> long __ftl_retry(F io) {
   long r;
   do r = io(); while (r < 0 && errno == 4);
   return r;
 }
+inline long __ftl_file_read(int fd, void* p, unsigned long n) {
+  return __ftl_retry([&] { return ::read(fd, p, n); });
+}
+inline long __ftl_file_write(int fd, const void* p, unsigned long n) {
+  return __ftl_retry([&] { return ::write(fd, p, n); });
+}
+inline long __ftl_file_seek(int fd, long off, int dir) { return ::lseek(fd, off, dir); }
+#endif
 template <> class basic_filebuf<char, char_traits<char>> : public streambuf {
  public:
   basic_filebuf() {}
@@ -1834,34 +1849,58 @@ template <> class basic_filebuf<char, char_traits<char>> : public streambuf {
   void swap(basic_filebuf& o) { streambuf::swap(o); std::swap(__fd, o.__fd), std::swap(__m, o.__m), std::swap(__fpos, o.__fpos), std::swap(__buf, o.__buf), std::swap(__unbuf, o.__unbuf); }
   ~basic_filebuf() override { close(); delete[] __buf; }
   bool is_open() const { return __fd >= 0; }
-  basic_filebuf* open(const char* name, int m) {
+  basic_filebuf* open(const char* name, int m) { return __open(name, m); }
+#if defined(_WIN64)
+  basic_filebuf* open(const wchar_t* name, int m) { return __open(name, m); }
+#endif
+
+ private:
+  template <class C> basic_filebuf* __open(const C* name, int m) {
     if (__fd >= 0) return nullptr;
     int b = m & ~(ios_base::binary | ios_base::ate), f;
-    int nr = m & ios_base::noreplace ? 0200 : 0;
+#if defined(_WIN64)
+    // UCRT _O_CREAT, _O_TRUNC, _O_APPEND and _O_EXCL.
+    constexpr int create = 0x100, trunc = 0x200, append = 8, excl = 0x400;
+#else
+    constexpr int create = 0100, trunc = 01000, append = 02000, excl = 0200;
+#endif
+    int nr = m & ios_base::noreplace ? excl : 0;
     b &= ~ios_base::noreplace;
-    if (b == ios_base::out || b == (ios_base::out | ios_base::trunc)) f = 01 | 0100 | 01000 | nr;
-    else if (b == ios_base::app || b == (ios_base::out | ios_base::app)) f = 01 | 0100 | 02000;
+    if (b == ios_base::out || b == (ios_base::out | ios_base::trunc)) f = 01 | create | trunc | nr;
+    else if (b == ios_base::app || b == (ios_base::out | ios_base::app)) f = 01 | create | append;
     else if (b == ios_base::in) f = 0;
     else if (b == (ios_base::in | ios_base::out)) f = 02;
-    else if (b == (ios_base::in | ios_base::out | ios_base::trunc)) f = 02 | 0100 | 01000 | nr;
-    else if (b == (ios_base::in | ios_base::app) || b == (ios_base::in | ios_base::out | ios_base::app)) f = 02 | 0100 | 02000;
+    else if (b == (ios_base::in | ios_base::out | ios_base::trunc)) f = 02 | create | trunc | nr;
+    else if (b == (ios_base::in | ios_base::app) || b == (ios_base::in | ios_base::out | ios_base::app)) f = 02 | create | append;
     else return nullptr;
     if (nr && !(f & nr)) return nullptr;
+#if defined(_WIN64)
+    // No inheritance. Always specify binary or text, independent of _fmode.
+    f |= 0x80 | (m & ios_base::binary ? 0x8000 : 0x4000);
+    if constexpr (is_same_v<C, wchar_t>) __fd = _wopen(name, f, 0x180);
+    else __fd = _open(name, f, 0x180);
+#else
     __fd = ::open(name, f | 02000000, 0666);
+#endif
     if (__fd < 0) return nullptr;
     __m = m;
     if (!__buf) __buf = new char[__bs];
-    __fpos = lseek(__fd, 0, (m & ios_base::ate) || (m & (ios_base::in | ios_base::app)) == ios_base::app ? 2 : 1);
+    __fpos = __ftl_file_seek(__fd, 0, (m & ios_base::ate) || (m & (ios_base::in | ios_base::app)) == ios_base::app ? 2 : 1);
     if ((m & ios_base::ate) && __fpos < 0) { close(); return nullptr; }
     return this;
   }
+ public:
   basic_filebuf* open(const string& n, int m) { return open(n.c_str(), m); }
   template <class P> requires requires(const P& p) { p.c_str(); p.native(); }
   basic_filebuf* open(const P& p, int m) { return open(p.c_str(), m); }
   basic_filebuf* close() {
     if (__fd < 0) return nullptr;
     bool ok = __flush_out();
+#if defined(_WIN64)
+    if (_close(__fd) != 0) ok = false;
+#else
     if (::close(__fd) != 0) ok = false;
+#endif
     __fd = -1;
     setg(nullptr, nullptr, nullptr), setp(nullptr, nullptr);
     return ok ? this : nullptr;
@@ -1872,7 +1911,7 @@ template <> class basic_filebuf<char, char_traits<char>> : public streambuf {
     if (!__pb || __p == __pb) return true;
     long n = __p - __pb, k = 0;
     while (k < n) {
-      long r = __ftl_retry([&] { return ::write(__fd, __pb + k, n - k); });
+      long r = __ftl_file_write(__fd, __pb + k, n - k);
       if (r <= 0) return memmove(__pb, __pb + k, n - k), __p -= k, __fpos = -1, false;
       k += r;
     }
@@ -1882,7 +1921,21 @@ template <> class basic_filebuf<char, char_traits<char>> : public streambuf {
   }
   bool __drop_in() {
     if (__eg > __g) {
-      long at = lseek(__fd, __g - __eg, 1);
+#if defined(_WIN64)
+      if (!(__m & ios_base::binary)) {
+        // A text read can consume two bytes for one newline. Replay only the
+        // consumed prefix from the physical start of this buffer on a seek.
+        if (__fpos < 0 || __ftl_file_seek(__fd, __fpos, 0) < 0) return false;
+        long n = __g - (__buf + 8);
+        while (n > 0) {
+          long k = __ftl_file_read(__fd, __buf + 8, n);
+          if (k <= 0) return false;
+          n -= k;
+        }
+        return setg(nullptr, nullptr, nullptr), true;
+      }
+#endif
+      long at = __ftl_file_seek(__fd, __g - __eg, 1);
       if (at < 0) return false;
       __fpos = at;
     }
@@ -1892,20 +1945,30 @@ template <> class basic_filebuf<char, char_traits<char>> : public streambuf {
     if (__fd < 0 || !(__m & ios_base::in)) return -1;
     if (__g < __eg) return (unsigned char)*__g;
     if (__pb && !__flush_out()) return -1;
-    long r = __ftl_retry([&] { return ::read(__fd, __buf + 8, __rd); });
+#if defined(_WIN64)
+    if (!(__m & ios_base::binary)) __fpos = __ftl_file_seek(__fd, 0, 1);
+#endif
+    long r = __ftl_file_read(__fd, __buf + 8, __rd);
     __rd = __rd * 2 < __bs - 8 ? __rd * 2 : __bs - 8;
     if (r <= 0) return setg(nullptr, nullptr, nullptr), -1;
+#if defined(_WIN64)
+    if ((__m & ios_base::binary) && __fpos >= 0) __fpos += r;
+#else
     if (__fpos >= 0) __fpos += r;
+#endif
     setg(__buf + 8, __buf + 8, __buf + 8 + r);
     return (unsigned char)*__g;
   }
   int pbackfail(int c) override {
     if (__fd < 0 || !(__m & ios_base::in)) return -1;
     if (__g == __eb) {
+#if defined(_WIN64)
+      if (!(__m & ios_base::binary)) return -1;
+#endif
       long at = __fpos - (__eg - __g), k = at < 8 ? at : 8;
-      if (__fpos < 0 || __pb || at <= 0 || lseek(__fd, at - k, 0) < 0) return -1;
-      long r = __ftl_retry([&] { return ::read(__fd, __buf + 8 - k, __rd); });
-      if (r < k) return setg(nullptr, nullptr, nullptr), __fpos = lseek(__fd, at, 0), -1;
+      if (__fpos < 0 || __pb || at <= 0 || __ftl_file_seek(__fd, at - k, 0) < 0) return -1;
+      long r = __ftl_file_read(__fd, __buf + 8 - k, __rd);
+      if (r < k) return setg(nullptr, nullptr, nullptr), __fpos = __ftl_file_seek(__fd, at, 0), -1;
       __fpos = at - k + r;
       setg(__buf + 8 - k, __buf + 8, __buf + 8 - k + r);
     }
@@ -1932,7 +1995,7 @@ template <> class basic_filebuf<char, char_traits<char>> : public streambuf {
       if (!__drop_in() || !__flush_out()) return 0;
       long k = 0;
       while (k < n) {
-        long r = __ftl_retry([&] { return ::write(__fd, s + k, n - k); });
+        long r = __ftl_file_write(__fd, s + k, n - k);
         if (r <= 0) break;
         k += r;
       }
@@ -1944,11 +2007,16 @@ template <> class basic_filebuf<char, char_traits<char>> : public streambuf {
   int sync() override {
     if (__fd < 0) return 0;
     if (__pb) return __flush_out() ? 0 : -1;
-    __drop_in();
-    return 0;
+    return __drop_in() ? 0 : -1;
   }
   long seekoff(long off, int dir, int = ios_base::in | ios_base::out) override {
     if (__fd < 0) return -1;
+#if defined(_WIN64)
+    if (!(__m & ios_base::binary)) {
+      if (!__flush_out() || !__drop_in()) return -1;
+      return __fpos = __ftl_file_seek(__fd, off, dir);
+    }
+#endif
     if (__eb && !__pb && __fpos >= 0 && dir == ios_base::cur) {
       long at = __fpos - (__eg - __g) + off, lo = __fpos - (__eg - (__buf + 8));
       if (at >= lo && at <= __fpos) return __g = __buf + 8 + (at - lo), at;
@@ -1956,7 +2024,7 @@ template <> class basic_filebuf<char, char_traits<char>> : public streambuf {
     if (__pb && __fpos >= 0 && dir == ios_base::cur && !off && !(__m & ios_base::app)) return __fpos + (__p - __pb);
     if (dir == ios_base::cur && __eb) off -= __eg - __g;
     if (__pb && !__flush_out()) return -1;
-    long at = lseek(__fd, off, dir);
+    long at = __ftl_file_seek(__fd, off, dir);
     if (at < 0) return -1;
     setg(nullptr, nullptr, nullptr);
     __rd = 4096;
@@ -1969,8 +2037,12 @@ template <> class basic_filebuf<char, char_traits<char>> : public streambuf {
   }
   long showmanyc() override {
     if (__fd < 0 || !(__m & ios_base::in)) return -1;
-    long cur = lseek(__fd, 0, 1), end = lseek(__fd, 0, 2);
-    lseek(__fd, cur, 0);
+#if defined(_WIN64)
+    // The byte count can overstate the translated character count.
+    if (!(__m & ios_base::binary)) return 0;
+#endif
+    long cur = __ftl_file_seek(__fd, 0, 1), end = __ftl_file_seek(__fd, 0, 2);
+    __ftl_file_seek(__fd, cur, 0);
     return end > cur ? end - cur : 0;
   }
 

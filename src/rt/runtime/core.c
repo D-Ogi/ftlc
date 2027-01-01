@@ -217,6 +217,14 @@ struct __ftl_FILE { int fd; };
 #endif
 typedef struct __ftl_FILE FILE;
 typedef __WCHAR_TYPE__ wchar_t;
+#if defined(_WIN64)
+int _open(const char*, int, ...);
+int _wopen(const wchar_t*, int, ...);
+int _close(int);
+int _read(int, void*, unsigned);
+int _write(int, const void*, unsigned);
+long long _lseeki64(int, long long, int);
+#endif
 typedef unsigned int wint_t;
 typedef unsigned long wctype_t;
 typedef const int* wctrans_t;
