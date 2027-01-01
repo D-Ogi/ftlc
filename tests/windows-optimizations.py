@@ -33,6 +33,10 @@ with tempfile.TemporaryDirectory(prefix="ftlc opt ") as folder:
 
     for coff, compiler in [(False, args.native), (True, args.coff)]:
         flags = [compiler.resolve(strict=True), "--cache=off", "-j1"]
+        if coff:
+            size = [*flags, "-std=c++17", "-fsyntax-only", tests / "windows-size.cpp"]
+            run(*size, "-DEXPECT_ALIGN=16")
+            run(*size, "-fnew-alignment=32", "-DEXPECT_ALIGN=32")
         namespace = [*flags, "-std=c++20", "-nostdinc++", "-fsyntax-only",
                      tests / "template-namespace.cpp"]
         run(*namespace)

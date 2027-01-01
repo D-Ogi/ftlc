@@ -1775,9 +1775,12 @@ Options parse_args(int argc, char** argv) {
                     "#undef __SIZEOF_WCHAR_T__\n#define __SIZEOF_WCHAR_T__ 2\n"
                     "#define __WCHAR_WIDTH__ 16\n"
                     "#define _NATIVE_WCHAR_T_DEFINED 1\n#define _WCHAR_T_DEFINED 1\n" + o.predefs;
-    if (o.new_align != 16)
-        o.predefs = "#undef __STDCPP_DEFAULT_NEW_ALIGNMENT__\n#define __STDCPP_DEFAULT_NEW_ALIGNMENT__ "
-                    + std::to_string(o.new_align) + "UL\n" + o.predefs;
+    if (o.new_align != 16) {
+        const String def = "#define __STDCPP_DEFAULT_NEW_ALIGNMENT__ " + std::to_string(o.new_align);
+        String align = def + "UL\n";
+        if (win64_objects) align = "#ifdef __cplusplus\n" + def + "ULL\n#else\n" + align + "#endif\n";
+        o.predefs = "#undef __STDCPP_DEFAULT_NEW_ALIGNMENT__\n" + align + o.predefs;
+    }
 #if FTLC_CUDA
     check_cuda_version();
 #endif

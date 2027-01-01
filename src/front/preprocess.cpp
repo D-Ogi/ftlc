@@ -2596,7 +2596,11 @@ struct Preprocessor {
             int_macro("__GXX_WEAK__", 1);
             int_macro("__GXX_EXPERIMENTAL_CXX0X__", 1);
             int_macro("__STDC__", 1);
+#if defined(FTL_ABI_WIN64)
+            text_macros("__STDCPP_DEFAULT_NEW_ALIGNMENT__ 16ULL\n");
+#else
             int_macro("__STDCPP_DEFAULT_NEW_ALIGNMENT__", 16);
+#endif
             for (const char* n : {"__STDCPP_FLOAT16_T__", "__STDCPP_FLOAT32_T__", "__STDCPP_FLOAT64_T__",
                                   "__STDCPP_FLOAT128_T__", "__STDCPP_BFLOAT16_T__"})
                 int_macro(n, 1);

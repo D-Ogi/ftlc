@@ -1702,9 +1702,17 @@ Expr* Parser::real_imag() {
     return a->is_lvalue() && !has_effects(a) ? zero : comma(rvalue(a), zero);
 }
 
+Type* Parser::size_result_type() const {
+#if defined(FTL_ABI_WIN64)
+    // C++ deduction distinguishes the LLP64 size type from the internal 64-bit kind.
+    if (cxx()) return ullong_type;
+#endif
+    return ulong_type;
+}
+
 Expr* Parser::dependent_size(SrcLoc loc) {
     Var* dv = arena().make<Var>();
-    dv->ty = ulong_type;
+    dv->ty = size_result_type();
     dv->name = interner().intern("__ftl_dependent_size");
     return var_ref(dv, loc);
 }
@@ -1804,7 +1812,7 @@ Expr* Parser::unary_full() {
                         return dependent_size(loc);
                     }
                 if (n < 0) fatal(loc, "sizeof... of a non-pack");
-                return int_lit(n, ulong_type, loc);
+                return int_lit(n, size_result_type(), loc);
             }
             if (is(Tok::LParen) && is_type_start(1)
                 && !(peek(3).kind == Tok::Star && starts_with_functional_cast(1))) {
@@ -1816,14 +1824,14 @@ Expr* Parser::unary_full() {
                     const Field* f = peek(2).kind == Tok::RParen ? find_field(t, peek(1).sym, &off) : nullptr;
                     if (f) {
                         pos_ += 3;
-                        return int_lit(f->ty->size, ulong_type, loc);
+                        return int_lit(f->ty->size, size_result_type(), loc);
                     }
                     pos_ = open;
                     usize tmark = temps_.size();
                     Expr* e = unevaluated();
                     if (dep_operand) return e;
                     if (temps_.size() > tmark) temps_.resize(tmark);
-                    return int_lit(e->ty->size, ulong_type, loc);
+                    return int_lit(e->ty->size, size_result_type(), loc);
                 }
                 if ((cxx() && !is(Tok::RParen)) || peek(1).kind == Tok::LBrace) {
                     pos_ = open;
@@ -2174,28 +2182,33 @@ Expr* Parser::finish_noexcept(Expr* x, const NoexceptSyntax& syntax) {
     return int_lit(nx ? 1 : 0, bool_type, loc);
 }
 
+Expr* Parser::sizeof_vla(Type* t) {
+    Expr* size = size_expr(t);
+    return size->ty == size_result_type() ? size : cast(size, size_result_type());
+}
+
 Expr* Parser::finish_sizeof(Type* t, SrcLoc loc) {
     if (in_pattern_ && is_dependent(t)) {
         return dependent_size(loc);
     }
     if (cxx() && t->kind == TypeKind::Ref) t = t->base;
     complete_lazy(t);
-    if (has_vla(t)) return size_expr(t);
+    if (has_vla(t)) return sizeof_vla(t);
     bool void_fails = t->kind == TypeKind::Void
         && !(fn_ && (fn_->inst_of || (fn_->cls && fn_->cls->sd && fn_->cls->sd->is_closure)));
     if (sfinae_ && cxx() && (t->kind == TypeKind::Func || void_fails
                              || (t->is_struct() && t->sd && !t->sd->complete && !t->sd->lazy))) {
         sfinae_fail_ = true;
-        return int_lit(0, ulong_type, loc);
+        return int_lit(0, size_result_type(), loc);
     }
-    if (t->kind == TypeKind::Void || (!cxx() && t->kind == TypeKind::Func)) return int_lit(1, ulong_type, loc);
+    if (t->kind == TypeKind::Void || (!cxx() && t->kind == TypeKind::Func)) return int_lit(1, size_result_type(), loc);
     if (!in_runtime() && ((t->kind == TypeKind::Array && t->count == Type::unknown_count)
                           || (cxx() && t->kind == TypeKind::Func)
                           || (t->is_struct() && t->sd && !t->sd->complete && !t->sd->lazy))) {
-        if (sfinae_fails()) return int_lit(0, ulong_type, loc);
+        if (sfinae_fails()) return int_lit(0, size_result_type(), loc);
         fatal(loc, "invalid application of 'sizeof' to incomplete type '{}'", Types::display(t));
     }
-    return int_lit(cxx() && !t->size && t->is_struct() ? 1 : t->size, ulong_type, loc);
+    return int_lit(cxx() && !t->size && t->is_struct() ? 1 : t->size, size_result_type(), loc);
 }
 
 Expr* Parser::finish_sizeof(Expr* e, const SizeofSyntax& syntax) {
@@ -2206,9 +2219,9 @@ Expr* Parser::finish_sizeof(Expr* e, const SizeofSyntax& syntax) {
     if (cxx() && !in_runtime() && program_overload_set(e))
         return soft_error(loc, "invalid application of 'sizeof' to an overloaded function");
     if (temps_.size() > tmark) temps_.resize(tmark);
-    if (Type* vt = vla_type_of(e)) return size_expr(vt);
+    if (Type* vt = vla_type_of(e)) return sizeof_vla(vt);
     if (has_vla(e->ty))
-        return !cxx() && has_effects(e) ? comma(e, size_expr(e->ty)) : size_expr(e->ty);
+        return !cxx() && has_effects(e) ? comma(e, sizeof_vla(e->ty)) : sizeof_vla(e->ty);
     if (e->kind == ExprKind::Var && e->ty->kind == TypeKind::Ptr && fn_ && !in_runtime()) [[unlikely]]
         check_sizeof_pointer(e->var, sz_from - 1);
     complete_grown(e->ty);
@@ -6383,7 +6396,7 @@ Expr* Parser::finish_alignof(Expr* x, Type* t, SrcLoc loc) {
     if (x && x->kind == ExprKind::FuncRef && x->fn) {
         u32 a = target_function_align;
         if (auto it = prog_.fn_align.find(x->fn); it != prog_.fn_align.end()) a = max(a, it->second);
-        return int_lit(a, ulong_type, loc);
+        return int_lit(a, size_result_type(), loc);
     }
     if (t->is_struct() && t->sd && t->sd->lazy) complete_lazy(t);
     u32 al = t->align;
@@ -6392,7 +6405,7 @@ Expr* Parser::finish_alignof(Expr* x, Type* t, SrcLoc loc) {
         auto el = [](Type* t) { while (t->kind == TypeKind::Array) t = t->base; return Types::unqual(t); };
         for (const Field& f : x->a->ty->sd->fields)
             if (f.offset == x->ival && !f.bit_width && f.ty->size == x->ty->size && same_type(el(f.ty), el(x->ty)))
-                if (f.packed_align) return int_lit(f.packed_align, ulong_type, loc);
+                if (f.packed_align) return int_lit(f.packed_align, size_result_type(), loc);
                 else al = max(al, f.align);
     }
     while (t->kind == TypeKind::Array) {
@@ -6400,7 +6413,7 @@ Expr* Parser::finish_alignof(Expr* x, Type* t, SrcLoc loc) {
         if (t->is_struct() && t->sd && t->sd->lazy) complete_lazy(t);
         al = max(al, t->align);
     }
-    return int_lit(al, ulong_type, loc);
+    return int_lit(al, size_result_type(), loc);
 }
 
 Expr* Parser::finish_decay_copy(Expr* e, SrcLoc loc) {

@@ -6133,6 +6133,8 @@ class Parser : TokenCursor, ParseState, SoftState {
         u32 not_noexcept;
     };
     Expr* finish_noexcept(Expr* x, const NoexceptSyntax& syntax);
+    Type* size_result_type() const;
+    Expr* sizeof_vla(Type* t);
     Expr* dependent_size(SrcLoc loc);
     Expr* finish_sizeof(Type* t, SrcLoc loc);
     struct SizeofSyntax {
