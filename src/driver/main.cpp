@@ -1086,8 +1086,15 @@ Options parse_args(int argc, char** argv) {
         }
         else if (a == "-include" && i + 1 < argc) {
             String f = argv[++i];
-            if (struct stat st; stat(f.c_str(), &st) == 0 && S_ISREG(st.st_mode) && f[0] != '/')
+            if (struct stat st; stat(f.c_str(), &st) == 0 && S_ISREG(st.st_mode) && f[0] != '/') {
+#if defined(__ftl_windows__)
+                // Resolve drive paths (including drive-relative names) before
+                // the preprocessor searches the include directories.
+                f = canonical_path(f);
+#else
                 f = Ftl::current_dir() + "/" + f;
+#endif
+            }
             o.predefs += "#include \"" + f + "\"\n";
         } else if (usize n = a.starts_with("-isystem") ? 8 : a.starts_with("-iquote") ? 7 : a.starts_with("-idirafter") ? 10 : 0;
                    n && (a.size() > n || i + 1 < argc)) {
