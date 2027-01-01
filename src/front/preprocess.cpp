@@ -2554,8 +2554,13 @@ struct Preprocessor {
                 int_macro(n, v, true);
             if (!lex_options.no_stdincxx) int_macro("__cpp_lib_ranges", 202302, true);
             int_macro("__cpp_exceptions", 199711, true);
-            for (auto& [n, v] : cxx_feature_macros)
+            for (auto& [n, v] : cxx_feature_macros) {
+                // Older headers provide operator!= only when equality rewriting is unavailable.
+                if (lex_options.cxx_std && lex_options.cxx_std < 202002
+                    && (StringView(n) == "__cpp_impl_three_way_comparison"
+                        || StringView(n) == "__cpp_lib_three_way_comparison")) continue;
                 if (!lex_options.no_stdincxx || !StringView(n).starts_with("__cpp_lib_")) int_macro(n, v, true);
+            }
             if (lex_options.contracts) int_macro("__cpp_contracts", 202502, true);
             if (!lex_options.no_stdincxx && lex_options.contracts && lex_options.cxx26) {
                 int_macro("__cpp_lib_contracts", 202502, true);
