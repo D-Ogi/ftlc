@@ -94,3 +94,16 @@ The Win64 COFF test also checks C++ declarations of C runtime functions
 with 64-bit counts. It links two unreferenced C-linkage selectany constants
 from C++ with a separate C reader. Other C++ templates, overloads and
 class ABIs require separate tests before using a library across compilers.
+
+## Incremental builds on the native x64 compiler
+
+Run `python tests/shared-table-cache.py ..\stage2\ftlc.exe` to compare
+cached and clean programs after data, string, pointer and offset edits.
+This test also requires verified function cache hits with one and four jobs.
+
+The early function cache normally records reachable global data in its
+key. On x64, a user function that reaches a table with 1024 or more
+relocations falls back to the existing code cache after optimization.
+This avoids repeated table traversal for small functions. The limit
+applies to each table separately. The runtime and explicit disk memo
+paths retain the full traversal.

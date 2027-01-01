@@ -10270,7 +10270,12 @@ static void key_callee_facts(KeyWords& h, const Function& c) {
     for (const Function* t : c.fnptr_table) key_name(h, t ? StringView(t->name) : StringView());
 }
 
-static void key_reached_globals(KeyWords& h, const Module& m, CodeRefs& refs) {
+// A large pointer table costs more to serialize for each function than a
+// small function costs to optimize. Fall back to the post-optimization
+// code cache in that case. Never look up or save a partial memo key.
+static constexpr usize memo_reloc_limit = 1024;
+
+static bool key_reached_globals(KeyWords& h, const Module& m, CodeRefs& refs, bool bounded) {
     const Vec<i32> named = refs.globals.list;
     Vec<i32> reached = named, strings;
     UnorderedMap<i32, usize> seen;
@@ -10278,8 +10283,10 @@ static void key_reached_globals(KeyWords& h, const Module& m, CodeRefs& refs) {
     for (usize k = 0; k < reached.size(); ++k) {
         auto g = usize(reached[k]);
         const Global& x = m.globals[g];
-        if (k >= named.size())
+        if (k >= named.size()) {
+            if (bounded && x.relocs.size() >= memo_reloc_limit) return false;
             key_global(h, m, reached[k], true, &refs), key_u64(h, u64(x.readonly) | u64(x.lazy_guard) << 1);
+        }
         if (!x.readonly && (g >= m.written_globals.size() || m.written_globals[g])) continue;
         for (const Global::Reloc& r : x.relocs)
             if (r.global_index >= 0) {
@@ -10290,6 +10297,7 @@ static void key_reached_globals(KeyWords& h, const Module& m, CodeRefs& refs) {
     }
     for (i32 g : reached) refs.globals.ordinal(g);
     for (i32 s : strings) key_u64(h, u64(refs.strings.ordinal(s)));
+    return true;
 }
 
 static void key_reached_callees(KeyWords& h, CodeRefs& refs, const Vec<const Function*>& runtime) {
@@ -10339,8 +10347,10 @@ bool Executable::memo(IR::Function& f, int level) {
             trig |= c->is_runtime && (c->name == "sinf" || c->name == "cosf");
             trig2 |= c->is_runtime && (c->name == "sin" || c->name == "cos");
         }
+        const bool bounded = cc && !disk && !f.c_runtime;
         for (i32 g : p->refs.globals.list) {
             const Global& x = m.globals[g];
+            if (bounded && x.relocs.size() >= memo_reloc_limit) return false;
             auto at = [](const Vec<u8>& v, i32 k) {
                 return usize(k) < v.size() ? u64(v[k]) : 2;
             };
@@ -10353,7 +10363,7 @@ bool Executable::memo(IR::Function& f, int level) {
                 else if (r.string_index >= 0) h.field(m.strings[r.string_index]);
         }
         if (exact) {
-            key_reached_globals(h, m, p->refs);
+            if (!key_reached_globals(h, m, p->refs, bounded)) return false;
             Vec<const Function*> runtime;
             for (const Function* g : s_->memo_calls)
                 if (g->name == "__ftl_sincosf2" ? trig : g->name == "__ftl_sincos2" ? trig2 : true) runtime.push_back(g);
