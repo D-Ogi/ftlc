@@ -261,7 +261,7 @@ void write_coff(const char* path, LinkImage& img, IR::Module& m) {
     for (usize i = 0; i < m.globals.size(); ++i) {
         const Global& g = m.globals[i];
         if (i32(i) == img.tcb) continue;
-        if (!g.coff_internal && !g.coff_external_undef && !g.coff_comdat) mark_global(i32(i));
+        if (!g.coff_internal && !g.coff_external_undef && (!g.coff_comdat || g.coff_force_emit)) mark_global(i32(i));
     }
     // Keep COMDAT globals targeted by associative dynamic initializers live even if the init body
     // does not reference the global's address (e.g. empty self-registering tag structs).

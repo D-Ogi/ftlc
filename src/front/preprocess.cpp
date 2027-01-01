@@ -2531,7 +2531,11 @@ struct Preprocessor {
                 int_macro(n, 1);
             if (target_has_threads)
                 int_macro("__STDCPP_THREADS__", 1);
-            int_macro("__cplusplus", lex_options.cxx_std ? lex_options.cxx_std : (lex_options.cxx26 ? 202400 : 202302), true);
+            const auto cpp_version = lex_options.cxx_std ? lex_options.cxx_std : (lex_options.cxx26 ? 202400 : 202302);
+            int_macro("__cplusplus", cpp_version, true);
+#if defined(FTL_ABI_WIN64)
+            int_macro("_MSVC_LANG", cpp_version, true);
+#endif
         } else {
             int_macro("__GNUC_STDC_INLINE__", 1);
             int_macro("__STDC__", 1);

@@ -1589,7 +1589,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
             if (is_thread) {
                 Token th = at;
                 th.kind = Tok::Ident;
-                th.sym = S_thread_local;
+                th.sym = cxx ? S_thread_local : S__Thread_local;
                 t[w++] = th;
             }
             if (is_selectany && cxx) {
@@ -1622,6 +1622,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 LexResult::AttrRec rec{};
                 rec.at = u32(w);
                 rec.fn = fattrs;
+                rec.selectany = is_selectany;
                 rec.align = fn_align;
                 lx.attrs.push_back(rec);
             }

@@ -57,3 +57,26 @@ caller at two optimization levels, links a C++ namespace function, and checks
 object reuse and rejected combinations. It covers a subset of the ABI.
 Windows SDK headers, inline assembly, C++ exceptions and unwind information
 need separate validation for each application.
+
+## Windows SDK headers for C
+
+The Win64 compiler accepts a subset of the MSVC and Windows SDK headers.
+Pass `-Iinclude/win64-sdk` before the SDK directories to opt in. Keep this
+directory off the include path of other compilers and the ordinary FTLC
+build. It supplies x64 intrinsic adapters and maps the C `isnan` macro to
+the compiler builtin. It does not supply the SDK or a complete intrinsics
+library.
+
+Run the integration test in the same shell as the COFF test. Set the
+environment variables to the installed developer kit paths.
+
+```powershell
+$inc = Join-Path $env:WindowsSdkDir "Include\$env:WindowsSDKVersion"
+$ms = Join-Path $env:VCToolsInstallDir "include"
+python tests/windows-sdk.py ..\stage2\ftlc-win64.exe -I "$inc\um" -I "$inc\shared" -I $ms -I "$inc\ucrt"
+```
+
+The test calls a C object from Clang at two optimization levels. It checks
+wide tokens, variable arguments, 64-bit literals, selectany data, bit scans
+and NaN handling. It checks C and C++ language macros separately. A declaration
+of thread-local data checks parsing only.

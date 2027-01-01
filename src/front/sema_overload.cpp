@@ -730,6 +730,12 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                 for (Func* f = head; f; f = f->next_overload)
                     if (same_signature(f->ty, ty) && same_type(f->ty->base, ty->base))
                         return c_lib_prototyped_.insert(f), f;
+#if defined(FTL_ABI_WIN64)
+                // In COFF the external CRT supplies the implementation. A Windows
+                // prototype may differ from the built-in one even at equal arity.
+                if (lex_options.coff && !cxx() && head->c_runtime && !ty->noproto && !is(Tok::LBrace))
+                    return user_entry(make());
+#endif
                 auto kind = [](const Type* t) { return t->is_float() ? 1 : t->is_integer() ? 2 : t->is_ptr() ? 3 : 4; };
                 bool other_kinds = ty->params.size() == head->ty->params.size() && !ty->params.empty()
                     && kind(ty->base) != kind(head->ty->base);

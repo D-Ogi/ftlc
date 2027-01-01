@@ -3775,6 +3775,9 @@ Expr* Parser::finish_move(Expr* x, const MoveSyntax& syntax, SrcLoc loc) {
 }
 
 bool Parser::builtin_call_name(StringView name) {
+#if defined(FTL_ABI_WIN64)
+    if (name == "__va_start") return true;
+#endif
     static constexpr StringView exact[] = {
         "ATOMIC_VAR_INIT", "CMPLX", "CMPLXF", "CMPLXF128", "CMPLXL", "_BitScanForward", "_BitScanForward64", "_BitScanReverse", "_BitScanReverse64", "_Generic", "__analysis_assume", "__assume", "__debugbreak", "__ftl_assert_off", "__ftl_own_swap", "__noop", "abs", "alloca", "assert",
         "cimag", "cimagf", "cimagl", "conj", "conjf", "conjl", "creal", "crealf", "creall", "fabs", "fmax", "fmin", "format", "format_to", "format_to_n", "formatted_size", "kill_dependency", "labs",
@@ -3792,6 +3795,9 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         if (e && e->kind == EntryKind::Template) return !in_runtime() || static_cast<TemplateDef*>(e->p)->runtime;
         if (!e || e->kind != EntryKind::Func || in_runtime()) return false;
         const Func* f = static_cast<Func*>(e->p);
+#if defined(FTL_ABI_WIN64)
+        if (name == "__va_start" && !f->body && !f->next_overload) return false;
+#endif
         if ((f->extern_c || name.starts_with("_BitScan")) && !f->body && !f->next_overload) return false;
         return !f->runtime;
     };
@@ -3934,10 +3940,21 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
     }
     if (nullary("__builtin_ftl_x87_ld")) return int_lit(x87_long_double ? 1 : 0, int_type, loc);
     if (nullary("__builtin_ftl_isa")) return int_lit(i64(target_isa_bits), long_type, loc);
-    if (name == "va_start" || name == "__builtin_va_start") {
+#if defined(FTL_ABI_WIN64)
+    const bool pointer_va_start = name == "__va_start";
+#else
+    constexpr bool pointer_va_start = false;
+#endif
+    if (name == "va_start" || name == "__builtin_va_start" || pointer_va_start) {
         next();
         expect(Tok::LParen);
         Expr* ap = assignment();
+        // MS headers pass the address of the list, unlike __builtin_va_start.
+        if (pointer_va_start) {
+            if (!ap->ty->is_ptr() || !ap->ty->base->is_ptr())
+                fatal(loc, "__va_start requires the address of a va_list");
+            ap = deref(rvalue(ap), loc);
+        }
         if (is(Tok::Comma) && peek(1).kind == Tok::Ident && peek(2).kind == Tok::RParen) {
             next();
             assignment();

@@ -128,14 +128,18 @@ u8 floatn_suffix(StringView s, bool c) {
         : w == "bf16" ? SufSoft | SufUnsigned : 0;
     return f ? f | imag : 0;
 }
+#if defined(FTL_ABI_WIN64)
+inline bool ms_int_suffix(StringView s) {
+    if (s.empty() || (s[0] | 32) != 'i') return false;
+    s.remove_prefix(1);
+    return s == "8" || s == "16" || s == "32" || s == "64";
+}
+#endif
 inline bool int_suffix_ok(StringView s, bool cxx) {
     bool u = (s[0] | 32) == 'u';
     if (u) s.remove_prefix(1);
 #if defined(FTL_ABI_WIN64)
-    if (!s.empty() && (s[0] | 32) == 'i') {
-        StringView rest = s.substr(1);
-        if (rest == "8" || rest == "16" || rest == "32" || rest == "64") return true;
-    }
+    if (ms_int_suffix(s)) return true;
 #endif
     if (s.starts_with("ll") || s.starts_with("LL")) s.remove_prefix(2);
     else if (!s.empty() && ((s[0] | 32) == 'l' || (cxx && (s[0] | 32) == 'z'))) s.remove_prefix(1);
@@ -143,6 +147,10 @@ inline bool int_suffix_ok(StringView s, bool cxx) {
     return s.empty();
 }
 bool c_suffix(StringView s, bool is_float) {
+#if defined(FTL_ABI_WIN64)
+    // Check Windows integer suffixes before handling imaginary constants.
+    if (!is_float && ms_int_suffix((s[0] | 32) == 'u' ? s.substr(1) : s)) return true;
+#endif
     if (imag_suffix(s.back())) s.remove_suffix(1);
     else if (imag_suffix(s.front())) s.remove_prefix(1);
     if (s.empty()) return true;

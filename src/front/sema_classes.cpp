@@ -681,6 +681,7 @@ LexResult::AttrRec Parser::attrs_in(usize from, usize to) const {
             continue;
         r.at = it->at;
         r.fn |= it->fn;
+        r.selectany |= it->selectany;
         r.align = max(r.align, it->align);
         r.nonnull |= it->nonnull;
         r.isa |= it->isa;
