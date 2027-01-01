@@ -2002,6 +2002,13 @@ void Parser::relayout_users(StructDef* done) {
         for (const BaseSpec& b : sd->bases) own_vptr &= !(b.ty->is_struct() && b.ty->sd->polymorphic);
         u32 cap = sd->pragma_pack;
         bool redo = sd->vbases.empty() && !sd->lib_base && (!sd->packed_layout || cap);
+#if defined(FTL_ABI_WIN64)
+        // Unnamed fields do not retain their storage type in sd->fields.
+        // Do not move later members across an unrecorded allocation unit.
+        if (!sd->unnamed_bits.empty())
+            fatal(SrcLoc{}, "cannot recompute Win64 layout of '{}' with unnamed bit-fields after completing '{}'",
+                  Types::display(u), String(interner().name(done->name)));
+#endif
         for (const Field& f : sd->fields) {
             redo &= !(cap && (f.anon_of || f.bit_width));
             if (f.anon_of)
@@ -2026,7 +2033,9 @@ void Parser::relayout_users(StructDef* done) {
         u32 off = own_vptr ? 8 : 0, align = own_vptr ? capped(8) : 1, nua_end = 0;
 #endif
         bool moved = false;
+#if !defined(FTL_ABI_WIN64)
         u64 bits = 0;
+#endif
         bool prev_empty_base = false;
 #if defined(FTL_ABI_WIN64)
         usize poly_base = sd->bases.size();
@@ -2061,6 +2070,16 @@ void Parser::relayout_users(StructDef* done) {
             Field& f = sd->fields[i];
             refresh(refresh, f.ty);
             if (f.bit_width) {
+#if defined(FTL_ABI_WIN64)
+                // A change to an earlier member can move a whole allocation unit.
+                // It cannot change which adjacent named fields share that unit.
+                if (moved) {
+                    if (sd->is_union) f.offset = 0;
+                    else f.offset = f.bit_offset ? off - f.ty->size : round(off, f.ty->align);
+                }
+                if (!sd->is_union) align = max(align, f.ty->align);
+                off = max(off, f.offset + f.ty->size);
+#else
                 if (moved) {
                     u32 unit = f.ty->size * 8;
                     if (!sd->unnamed_bits.empty() || f.bit_width >= unit) [[unlikely]]
@@ -2072,6 +2091,7 @@ void Parser::relayout_users(StructDef* done) {
                 }
                 align = max(align, f.ty->align);
                 off = max(off, f.offset + (f.bit_offset + f.bit_width + 7) / 8u);
+#endif
                 ++i;
                 continue;
             }
@@ -2751,7 +2771,11 @@ Type* Parser::class_body(Type* st, u32 name) {
     if (!sd->vbases.empty()) declares_virtual = true;
 #endif
     u32 off = 0, align = 1, union_size = 0;
+#if defined(FTL_ABI_WIN64)
+    u32 bit_unit = 0, bit_used = 0;
+#else
     u64 bit_pos = 0;
+#endif
     auto layout_add = [&](u32 o, u64 n) -> u32 {
         if (u64{o} + n > u64{0xFFFFFFFF}) [[unlikely]]
             fatal(peek().loc(), "'{}' is too large (FTLC objects must be smaller than 4 GiB)",
@@ -2763,7 +2787,9 @@ Type* Parser::class_body(Type* st, u32 name) {
     u8 bit_group = 0;
     auto end_bits = [&] {
         if (!in_bits) return;
+#if !defined(FTL_ABI_WIN64)
         off = layout_add(0, (bit_pos + 7) / 8);
+#endif
         in_bits = false;
         ++bit_group;
     };
@@ -4401,7 +4427,9 @@ Type* Parser::class_body(Type* st, u32 name) {
                 u32 w = u32(wv);
                 if (is_ident(S___ftl_packed_field))
                     next(), declarator_packed_ = true;
+#if !defined(FTL_ABI_WIN64)
                 bool fpacked = packed || declarator_packed_;
+#endif
                 Expr* bdflt = nullptr;
                 u32 bpos = 0;
                 if (cxx() && (accept(Tok::Assign) || is(Tok::LBrace))) {
@@ -4423,6 +4451,37 @@ Type* Parser::class_body(Type* st, u32 name) {
                     fatal(toks_[alignas_tok_].loc(), "'alignas' cannot be applied to a bit-field");
                 u32 unit = ft->size * 8;
                 if (!fname && (cxx() || target_os_windows)) sd->unnamed_bits.push_back({u32(sd->fields.size()), w});
+#if defined(FTL_ABI_WIN64)
+                // Reserve the entire declared storage unit, even under pragma pack.
+                // A zero-width separator has an effect only after a bit-field.
+                u32 fal = max(declarator_packed_ ? 1u : al(ft), ds.align);
+                if (!w) {
+                    if (in_bits && !sd->is_union) {
+                        off = layout_round(off, fal);
+                        align = max(align, fal);
+                    }
+                    end_bits();
+                    continue;
+                }
+                if (w > unit) bad_width(wloc, "width of '%.*s' exceeds its type");
+                if (sd->is_union) {
+                    union_size = max(union_size, ft->size);
+                    bit_used = 0;
+                } else if (!in_bits || bit_unit != unit || bit_used + w > unit) {
+                    off = layout_add(layout_round(off, fal), ft->size);
+                    align = max(align, fal);
+                    bit_used = 0;
+                }
+                if (fname) {
+                    Field fl{fname, ft, sd->is_union ? 0u : off - ft->size, bdflt};
+                    fl.bit_width = u8(w);
+                    fl.bit_offset = u8(bit_used);
+                    push_bit_field(sd, fl, ds.is_const, fvol, is_mutable || ds.is_mutable);
+                }
+                in_bits = true;
+                bit_unit = unit;
+                bit_used += w;
+#else
                 if (!in_bits) bit_pos = u64{off} * 8;
                 in_bits = true;
                 if (sd->is_union) bit_pos = 0;
@@ -4471,9 +4530,10 @@ Type* Parser::class_body(Type* st, u32 name) {
                     if (sd->is_union)
                         union_size = max(union_size, fname || target_bitfields_aapcs ? ft->size : layout_add(0, (u64{w} + 7) / 8));
                 }
+                off = layout_add(0, (bit_pos + 7) / 8);
+#endif
                 if (fname && w) sd->fields.back().bit_group = bit_group;
                 if (fname && bpos) sd->fields.back().init_pos = bpos, sd->fields.back().uses_this = true;
-                off = layout_add(0, (bit_pos + 7) / 8);
                 continue;
             }
             end_bits();

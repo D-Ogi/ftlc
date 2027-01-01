@@ -124,6 +124,14 @@ and calls the resulting objects from a separate Clang C++ file. This covers
 simple functions, a nested namespace, a variable, an enum and a struct.
 It does not establish full compatibility with an external C++ library.
 
+Run `python tests/windows-bitfields.py ..\stage2\ftlc-win64.exe` with
+clang-cl and lld-link on PATH. It compares field offsets, sizes, alignment
+and values exchanged in both directions for C11 and C++20. Win64 bit-fields
+occupy whole units of the declared storage size. Packing can reduce the unit
+alignment. If a C++ class needs a new layout after a member type becomes
+complete, the compiler rejects unnamed bit-fields in that class. It does
+not retain enough information to recompute their storage units.
+
 Run `python tests/windows-cpu.py ..\stage2\ftlc-win64.exe` with llvm-objdump,
 clang-cl and lld-link on PATH. The test compares CPU queries on one logical
 processor, checks register preservation, and inspects the cache instructions.
