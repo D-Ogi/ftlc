@@ -1286,6 +1286,8 @@ void __ftl_atomic_rmw16(void* p, const void* v, void* r, int op) {
 #if defined(__x86_64__)
 void __builtin_ia32_sfence(void) { __builtin_ftl_asm(8); }
 void __builtin_ia32_lfence(void) { __builtin_ftl_asm(7); }
+void __builtin_ia32_clflush(const void* p) { __asm__ volatile ("clflush (%0)" : : "r"(p) : "memory"); }
+void __builtin_ia32_clflushopt(const void* p) { __asm__ volatile ("clflushopt (%0)" : : "r"(p) : "memory"); }
 #else
 void __builtin_ia32_sfence(void) { __builtin_ftl_asm(6); }
 void __builtin_ia32_lfence(void) { __builtin_ftl_asm(6); }

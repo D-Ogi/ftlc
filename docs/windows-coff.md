@@ -81,3 +81,11 @@ The test calls a C object from Clang at two optimization levels. It checks
 wide tokens, variable arguments, 64-bit literals, selectany data, bit scans
 and NaN handling. It checks C and C++ language macros separately. A declaration
 of thread-local data checks parsing only.
+
+Run `python tests/windows-cpu.py ..\stage2\ftlc-win64.exe` with llvm-objdump,
+clang-cl and lld-link on PATH. The test compares CPU queries on one logical
+processor, checks register preservation, and inspects the cache instructions.
+Callers must check CPU support before using CLFLUSH and CLFLUSHOPT. The test
+reports which instructions it could execute. The SDK adapter uses MFENCE for
+`__faststorefence`. Include <intrin.h> for the two-argument `__cpuid`. The
+GNU macro in <cpuid.h> takes five arguments and has priority when defined.

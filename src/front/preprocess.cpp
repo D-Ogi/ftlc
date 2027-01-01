@@ -942,6 +942,10 @@ static const char* header_int_gate(const HeaderInt* c) {
     return n.ends_with("_MAGIC") ? " linux/magic.h " : " linux/input.h linux/input-event-codes.h linux/uinput.h linux/joystick.h ";
 }
 const HeaderInt* find_header_int(StringView name) {
+#if defined(FTL_ABI_WIN64)
+    // Linux syscall numbers must not select POSIX code in Windows sources.
+    if (name.starts_with("SYS_") || name.starts_with("__NR_")) return nullptr;
+#endif
     if (name == "CHAR_MIN" || name == "CHAR_MAX") {
         static thread_local HeaderInt plain[2] = {{"CHAR_MIN", 0}, {"CHAR_MAX", 0}};
         plain[0].v = target_char_min(), plain[1].v = target_char_max();

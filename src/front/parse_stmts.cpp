@@ -455,6 +455,12 @@ Stmt* Parser::asm_stmt(SrcLoc loc) {
         return stmt_of(store_outputs(seq, {{"rax", {r, 0}}}));
     }
     if (t == ".byte 0x0f,0x01,0xd0") t = "xgetbv";
+#if defined(FTL_ABI_WIN64)
+    // Keep all four outputs of a Win64 CPU query from one instruction.
+    // The pair-based lowering below would read the CPU twice.
+    if (t == "cpuid" && outs_named && outs.size() == 4 && in_value("rax") && in_value("rcx"))
+        return asm_blob(tmpl, outs, ins, clobbers, labels, loc);
+#endif
     if ((t == "cpuid" || t == "xgetbv" || t == "rdtsc") && outs_named) {
         Expr* seq = t == "cpuid" ? operand_effects({"rax", "rcx"}) : t == "xgetbv" ? operand_effects({"rcx"}) : operand_effects({});
         auto input = [&](StringView reg) {

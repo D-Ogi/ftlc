@@ -908,8 +908,8 @@ inline void _mm_storeu_si16(void* p, __m128i a) { __builtin_memcpy(p, &a, 2); }
 inline __m128i _mm_loadu_si16(const void* p) { unsigned short x; __builtin_memcpy(&x, p, 2); return _mm_cvtsi32_si128(x); }
 __FTLG_V1(_mm_move_epi64, __m128i, __m128i, 0x7E | 2048 | __FTL_EUN)
 inline void _mm_maskmoveu_si128(__m128i a, __m128i m, char* p) { char x[16], k[16]; __builtin_memcpy(x, &a, 16); __builtin_memcpy(k, &m, 16); for (int i = 0; i < 16; i++) if (k[i] & 0x80) p[i] = x[i]; }
-inline void _mm_clflush(const void* p) { (void)p; }
-inline void _mm_clflushopt(void* p) { (void)p; }
+inline void _mm_clflush(const void* p) { __builtin_ia32_clflush(p); }
+inline void _mm_clflushopt(void* p) { __builtin_ia32_clflushopt(p); }
 inline void _mm_clwb(void* p) { (void)p; }
 inline void _m_prefetchw(void* p) { __builtin_prefetch(p, 1, 3); }
 inline void _m_prefetch(void* p) { __builtin_prefetch(p, 0, 3); }
