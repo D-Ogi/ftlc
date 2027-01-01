@@ -237,7 +237,10 @@ Expr* Parser::steal_temp(Expr* l, Expr* r) {
     if (std::find(temps_.rbegin(), temps_.rend(), t) == temps_.rend()) return nullptr;
     const Expr* pin = l->kind == ExprKind::Deref ? l->a : nullptr;
     bool bound = pin && pin->kind == ExprKind::Var && pin->var->is_temp;
-    t->no_dtor = has_exc_ && (bound || !no_throw(l)) ? Var::stolen : 1;
+    // A later operand can throw while a concatenation still owns its buffer.
+    // Skip normal cleanup after transfer, but retain cleanup on that edge.
+    t->no_dtor = has_exc_ && (bound || !no_throw(l) || (t->ty->is_string() && concat_temps_.contains(t)))
+        ? Var::stolen : 1;
     Expr* pre;
     l = once_lvalue(l, &pre);
     Expr* seq = comma(pre, r->kind == ExprKind::Comma ? r->a : nullptr);
@@ -413,17 +416,20 @@ Expr* Parser::user_string_operator(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
 Expr* Parser::string_binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
     if (l->ty->nullp || r->ty->nullp) return soft_error(loc, "cannot use 'std::nullptr_t' as a string");
     if (op == ExprKind::Add) {
-        if (l->moved && !is_pure(r) && (r->ty->is_string() || r->ty->is_scalar())) {
-            Expr* rpre;
-            Var* v = r->ty->is_string() ? nullptr : new_temp(r->ty, loc);
-            r = v ? (rpre = assign(var_ref(v, loc), r), var_ref(v, loc)) : bind_owning(r, &rpre);
-            if (rpre) return comma(rpre, string_binary(op, l, r, loc));
+        Expr* prefix = nullptr;
+        if (l->moved && (r->ty->is_string() || r->ty->is_scalar())) {
+            r = evaluate_first(r, &prefix, loc);
+            if (prefix && !l->ty->is_string()) return comma(prefix, string_binary(op, l, r, loc));
         }
         if (l->moved && l->ty->is_string() && ((r->ty->is_string() && r->is_lvalue()) || r->ty->is_scalar())) {
             Var* p = new_temp(ptr(l->ty), loc);
-            Expr* pre = assign(var_ref(p, loc), addr_of(l));
-            Expr* app = string_append(deref(var_ref(p, loc), loc), r, loc);
-            return comma(comma(pre, app), moved_owning(as_xvalue(deref(var_ref(p, loc), loc))));
+            prefix = comma(prefix, assign(var_ref(p, loc), addr_of(l)));
+            Expr* dst = deref(var_ref(p, loc), loc);
+            prefix = comma(prefix, string_append(dst, r, loc));
+            // Return the same owner for subsequent appends and the final assignment.
+            Expr* result = steal_owning(deref(var_ref(p, loc), loc), loc);
+            concat_temps_.insert(result->b->var);
+            return comma(comma(prefix, result->a), result->b);
         }
         if (l->moved) l = moved_owning(l);
         else if (r->moved && !(l->ty->is_string() && l->is_lvalue())) r = moved_owning(r);
