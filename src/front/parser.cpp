@@ -1734,6 +1734,19 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 bool before_class = i < t.size()
                     && (t[i].kind == Tok::KwStruct || t[i].kind == Tok::KwClass
                         || (t[i].kind == Tok::Ident && t[i].sym == sym_union));
+                // In "__declspec(align(N)) struct T *p" the alignment belongs
+                // to the declarator. A pending class marker needs a body and
+                // would be discarded at the semicolon.
+                auto tag_name = [&](const Token& x) {
+                    return x.kind == Tok::Ident && x.sym != sym_declspec && x.sym != sym_attr && x.sym != sym_attr2;
+                };
+                if (before_class && i + 2 < t.size() && tag_name(t[i + 1])) {
+                    const Token& next = t[i + 2];
+                    if (next.kind == Tok::Star || next.kind == Tok::LParen
+                        || next.kind == Tok::KwConst || next.kind == Tok::KwVolatile
+                        || (tag_name(next) && (!cxx || interner().name(next.sym) != "final")))
+                        before_class = false;
+                }
                 if (before_class || is_class_head()) {
                     Vec<Token> m = marker_call(at, sym_alignas_mark, align_arg, true);
                     align_mark.insert(align_mark.end(), m.begin(), m.end());
