@@ -4373,12 +4373,18 @@ template <class I, class S, class F, class P = identity> I __ranges_find_if_not(
   return b;
 }
 template <class R, class F, class P = identity> __ranges_borrowed_iterator_t<R> __ranges_find_if_not(R&& r, F f, P p = {}) requires (__ftl_in_rng<R> && __ftl_ipred<F, __ftl_it_t<R>, P>) { return __ranges_find_if_not(begin(r), end(r), f, p); }
+template <class I, class S> I __ftl_last(I b, S e) {
+  if constexpr (is_same_v<I, S> && !__ftl_lazy_end<I>) return e;
+  else if constexpr (random_access_iterator<I> && sized_sentinel_for<S, I>) return b + (e - b);
+  else {
+    while (b != e) ++b;
+    return b;
+  }
+}
 template <class I, class S, class F, class P = identity> requires (__ftl_fw_it<I, S> && __ftl_ipred<F, I, P>)
 auto __ranges_find_last_if(I b, S e, F f, P p = {}) {
   if constexpr (bidirectional_iterator<I>) {
-    I last = b;
-    if constexpr (random_access_iterator<I> && sized_sentinel_for<S, I>) last += e - b;
-    else while (last != e) ++last;
+    I last = __ftl_last(b, e);
     for (I i = last; i != b;)
       if (invoke(f, invoke(p, *--i))) return __ftl_mk_sub(i, last);
     return __ftl_mk_sub(last, last);
@@ -4821,14 +4827,6 @@ template <class T, class C = __ranges_less, class P = identity> requires indirec
   if (invoke(c, pv, invoke(p, lo))) return lo;
   if (invoke(c, invoke(p, hi), pv)) return hi;
   return v;
-}
-template <class I, class S> I __ftl_last(I b, S e) {
-  if constexpr (is_same_v<I, S> && !__ftl_lazy_end<I>) return e;
-  else if constexpr (random_access_iterator<I> && sized_sentinel_for<S, I>) return b + (e - b);
-  else {
-    while (b != e) ++b;
-    return b;
-  }
 }
 template <class I, class S, class C, class P> concept __ftl_sort_it =
     !__ftl_rng<I> && random_access_iterator<I> && sentinel_for<S, I> && sortable<I, C, P>;
