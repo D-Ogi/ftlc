@@ -793,6 +793,11 @@ String help_lines(StringView text, bool c) {
 }
 
 [[noreturn]] void usage(const char* problem, const char* arg, bool usage_line) {
+#if defined(FTLC_CHECK_ONLY)
+    std::fprintf(stderr, "ftlc-logic: error: %s%s%s\n", problem, arg ? " " : "", arg ? arg : "");
+    if (usage_line) std::fprintf(stderr, "Usage: ftlc-logic [options] file.c|file.cpp ... (see --help)\n");
+    std::exit(2);
+#endif
     bool c = Ftl::diag_color();
     const char* B = c ? "\x1b[1m" : "";
     const char* R = c ? "\x1b[0m" : "";
@@ -3539,6 +3544,18 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (opt.test_crash == 2) Ftl::fatal("internal: a check failed (--test-crash=internal)");
     if (!prog.mangle_ctx) Vec<Token>().swap(lx.tokens);
     lx.user_raw_owner.reset(), lx.user_raw = nullptr, lx.user_raw_n = 0;
+#if defined(FTLC_PLUGINS)
+    // Per-parse checks also run for -c and -fsyntax-only, before the AST is lowered.
+    if (!diag_errors()) {
+        for (const Plugin::Plugin* p : Plugin::all()) {
+            if (!p->check_ast) continue;
+            Plugin::Diags out;
+            out.plugin = p;
+            p->check_ast(prog, out);
+            Plugin::report(p, out.messages, {});
+        }
+    }
+#endif
     if (!object && !lx.plugins_used.empty() && !diag_errors()) [[unlikely]] {
         Vec<const Plugin::Plugin*> checks = Plugin::with_hook(lx.plugins_used, false);
         if (!checks.empty()) Plugin::run_checks(checks, typed_view(prog));
@@ -4079,10 +4096,17 @@ static void catch_crashes(const Vec<const char*>& inputs) {
 #endif
 }
 
+#if defined(FTLC_CHECK_ONLY)
+#include "driver/check.cpp"
+#endif
+
 int main_on_large_stack(int argc, char** argv) {
     using namespace Ftl;
     auto [rsp_argc, rsp_argv] = expand_response_files(argc, argv);
     argc = rsp_argc, argv = rsp_argv;
+#if defined(FTLC_CHECK_ONLY)
+    return check_main(argc, argv);
+#endif
     if (argc >= 2 && std::strcmp(argv[1], "help") == 0) help(argc > 2 ? argv[2] : nullptr);
     if (argc >= 2 && std::strcmp(argv[1], "run") == 0) return Run::main(argc, argv, 2, false);
     if (argc >= 2 && std::strcmp(argv[1], "upgrade") == 0)

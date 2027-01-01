@@ -4,6 +4,8 @@
 #pragma once
 #include "support/common.h"
 
+namespace Ftl { struct Program; }
+
 namespace Ftl::Plugin {
 
 enum class Severity : u8 { Error, Warning, Note };
@@ -303,6 +305,8 @@ struct Plugin {
     const char* entries[8] = {};
     const char* uses[4] = {};
     const void* userdata = nullptr;
+    // Internal typed tree, valid only during the call. No source annotation required.
+    void (*check_ast)(const ::Ftl::Program&, Diags&) = nullptr;
 };
 
 inline constexpr usize registry_max = 64;
