@@ -137,17 +137,29 @@ static u32 exc_header_size(const Type* t) { return t->align > 16 ? t->align : 16
 
 Expr* Parser::exc_alloc(Var* p, Type* t, SrcLoc loc) {
     u32 hs = exc_header_size(t);
+    if (lex_options.coff_exceptions) {
+        // Keep the address returned by the CRT at -24. Only this address can
+        // go to free(), even when the value needs extra alignment. The Win64
+        // zeroing allocator terminates if storage for the exception runs out.
+        i64 prefix = 24 + i64(hs) - 1;
+        i64 size = prefix + (t->size ? t->size : 1);
+        Var* raw = new_temp(long_type, loc);
+        Expr* alloc = rt_call(HookId::rt_alloc, {int_lit(size, long_type)}, loc);
+        Expr* a = assign(var_ref(raw, loc), cast(alloc, long_type));
+        Expr* ceiling = bin(ExprKind::Add, long_type, var_ref(raw, loc), int_lit(prefix, long_type));
+        Expr* value = bin(ExprKind::BitAnd, long_type, ceiling, int_lit(-i64(hs), long_type));
+        a = comma(a, assign(var_ref(p, loc), cast(value, ptr(t))));
+        Expr* base = index(cast(var_ref(p, loc), ptr(long_type)), int_lit(-3, long_type), loc);
+        a = comma(a, assign(base, var_ref(raw, loc)));
+        return comma(a, assign(exc_callback(var_ref(p, loc), loc), func_address(exc_isa_, loc)));
+    }
     i64 n = (t->size ? t->size : 1) + hs;
     Expr* raw = hs == 16 ? rt_call(HookId::rt_exc_alloc, {int_lit(n, long_type)}, loc)
                          : rt_call("aligned_alloc", {int_lit(hs, ulong_type, loc), int_lit(n, ulong_type, loc)}, loc);
     Expr* a = assign(var_ref(p, loc), cast(bin(ExprKind::Add, long_type, cast(raw, long_type), int_lit(hs, long_type)), ptr(t)));
-    if (hs != 16) {
-        Expr* start = cast(bin(ExprKind::Sub, long_type, cast(var_ref(p, loc), long_type), int_lit(hs, long_type)), ptr(void_type));
-        a = comma(a, rt_call("memset", {start, int_lit(0, int_type), int_lit(n, long_type)}, loc));
-    }
-    if (lex_options.coff_exceptions)
-        a = comma(a, assign(exc_callback(var_ref(p, loc), loc), func_address(exc_isa_, loc)));
-    return a;
+    if (hs == 16) return a;
+    Expr* start = cast(bin(ExprKind::Sub, long_type, cast(var_ref(p, loc), long_type), int_lit(hs, long_type)), ptr(void_type));
+    return comma(a, rt_call("memset", {start, int_lit(0, int_type), int_lit(n, long_type)}, loc));
 }
 
 Expr* Parser::exc_count(Var* o, i64 by, SrcLoc loc) {
@@ -650,6 +662,15 @@ void Parser::finish_exceptions() {
         drain_lazy();
     }
     if (lex_options.coff_exceptions) {
+        // set_new_handler and the allocation provider can be in separate objects.
+        if (const Entry* e = std_entry(interner().intern("__ftl_new_handler")); e && e->kind == EntryKind::Var) {
+            Var* handler = static_cast<Var*>(e->p);
+            if (handler->runtime) {
+                handler->name = interner().intern("__ftlc_v1_new_handler");
+                handler->runtime = false;
+                handler->is_inline = true;
+            }
+        }
         // A consumer may be the only unit that catches a base.
         for (usize i = 0; i < exc_types_.size(); ++i) {
             Type* t = exc_types_[i];
@@ -776,15 +797,19 @@ void Parser::finish_exceptions() {
             c->body = expr_stmt(destroy_any(deref(cast(fobj, ptr(t)), loc)), loc);
             fb->list().push_back(c);
         }
-        Expr* hs = int_lit(16, long_type);
-        for (usize a = 0; a < exc_types_.size(); ++a) {
-            if (exc_header_size(exc_types_[a]) == 16) continue;
-            hs = cond_of({long_type, bin(ExprKind::Eq, int_type, fty, int_lit(i64(a) + 1, long_type)),
-                int_lit(exc_header_size(exc_types_[a]), long_type), hs}, loc);
+        Expr* raw;
+        if (lex_options.coff_exceptions) {
+            raw = index(cast(fobj, ptr(long_type)), int_lit(-3, long_type), loc);
+        } else {
+            Expr* hs = int_lit(16, long_type);
+            for (usize a = 0; a < exc_types_.size(); ++a) {
+                if (exc_header_size(exc_types_[a]) == 16) continue;
+                hs = cond_of({long_type, bin(ExprKind::Eq, int_type, fty, int_lit(i64(a) + 1, long_type)),
+                    int_lit(exc_header_size(exc_types_[a]), long_type), hs}, loc);
+            }
+            raw = bin(ExprKind::Sub, long_type, fobj, hs);
         }
-        fb->list().push_back(
-            expr_stmt(rt_call("free", {cast(bin(ExprKind::Sub, long_type, fobj, hs), ptr(void_type))}, loc), loc)
-        );
+        fb->list().push_back(expr_stmt(rt_call("free", {cast(raw, ptr(void_type))}, loc), loc));
         exc_free_->body = fb;
     }
     Vec<u8> catchable(exc_types_.size() + 1, 1);

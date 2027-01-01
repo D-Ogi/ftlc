@@ -837,15 +837,13 @@ inline void (*__ftl_new_handler)() = nullptr;
 //@section new memory
 using new_handler = void (*)();
 inline new_handler set_new_handler(new_handler h) noexcept {
-  new_handler o = __ftl_new_handler;
-  __ftl_new_handler = h;
-  return o;
+  return __ftl_axchg(&__ftl_new_handler, h);
 }
-inline new_handler get_new_handler() noexcept { return __ftl_new_handler; }
+inline new_handler get_new_handler() noexcept { return __ftl_aload(&__ftl_new_handler); }
 //@section *
-inline bool __ftl_new_handler_nothrow() {
+inline bool __ftl_new_handler_nothrow(void (*handler)()) {
   try {
-    __ftl_new_handler();
+    handler();
   } catch (const bad_alloc&) {
     return false;
   }
@@ -855,12 +853,13 @@ inline void* __ftl_new_handled(unsigned long n, unsigned long a, bool nothrow) {
   for (;;) {
     void* p = a ? aligned_alloc(a, n ? n : 1) : malloc(n ? n : 1);
     if (p) return p;
-    if (!__ftl_new_handler) {
+    auto handler = __ftl_aload(&__ftl_new_handler);
+    if (!handler) {
       if (nothrow) return nullptr;
       throw bad_alloc();
     }
-    if (!nothrow) __ftl_new_handler();
-    else if (!__ftl_new_handler_nothrow()) return nullptr;
+    if (!nothrow) handler();
+    else if (!__ftl_new_handler_nothrow(handler)) return nullptr;
   }
 }
 inline void* __ftl_opnew(unsigned long n) { return __ftl_new_handled(n, 0, false); }
@@ -886,8 +885,9 @@ void* __ftl_new_or_throw(unsigned long n) {
   for (;;) {
     void* p = malloc(n ? n : 1);
     if (p) return p;
-    if (!__ftl_new_handler) throw bad_alloc();
-    __ftl_new_handler();
+    auto handler = __ftl_aload(&__ftl_new_handler);
+    if (!handler) throw bad_alloc();
+    handler();
   }
 }
 class bad_array_new_length : public bad_alloc {

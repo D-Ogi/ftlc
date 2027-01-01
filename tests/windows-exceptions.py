@@ -8,7 +8,9 @@ import tempfile
 compiler = Path(sys.argv[1]).resolve(strict=True)
 common = [compiler, "-c", "--cache=off", "--coff-exceptions", "-std=c++20"]
 header = """
+#include <exception>
 template<class T> struct Box { T value; };
+struct alignas(64) Aligned { int value; };
 struct Left { int first; };
 struct Base { int value; };
 struct Interface { virtual int run() = 0; };
@@ -22,11 +24,23 @@ extern int drops;
 """
 producer = """
 #include <new>
+#include <cstdlib>
+void* operator new(size_t size) {
+    for (;;) {
+        if (void* p = std::malloc(size ? size : 1)) return p;
+        auto handler = std::get_new_handler();
+        if (!handler) throw std::bad_alloc();
+        handler();
+    }
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
 namespace { struct Local {}; }
 struct Derived : Left, Base {
     Derived() { first = 8; value = 42; }
     ~Derived() { ++drops; }
 };
+std::exception_ptr saved() { return std::make_exception_ptr(Aligned{73}); }
 int drops = 0;
 int produce(int n) {
     if (n == 1) throw 31;
@@ -38,6 +52,7 @@ int produce(int n) {
     if (n == 7) { static Derived d; throw &d; }
     if (n == 8) throw Box<Local>{};
     if (n == 9) throw Box<int>{81};
+    if (n == 10) throw Aligned{73};
     return 17;
 }
 Fn select_fn() { return &produce; }
@@ -63,18 +78,46 @@ int observe(int n) {
     catch (const std::bad_alloc&) { return 3; }
     catch (const Base& b) { return b.value == 42 ? 4 : -4; }
     catch (Local) { return -5; }
+    catch (const Aligned& a) {
+        return a.value == 73 && (reinterpret_cast<unsigned long long>(&a) % 64) == 0 ? 10 : -10;
+    }
     catch (Box<Local>) { return -8; }
     catch (Box<int> b) { return b.value == 81 ? 9 : -9; }
     catch (const Base* p) { return p ? (p->value == 42 ? 7 : -7) : 6; }
     catch (...) { return n == 8 ? 8 : 5; }
 }
+std::exception_ptr saved();
+int attempts;
+void allocation_failure() {
+    ++attempts;
+    std::set_new_handler(nullptr);
+    throw std::bad_alloc();
+}
 int main() {
+    // Exercise the size check without putting the system under memory pressure.
+    volatile size_t impossible = static_cast<size_t>(-1);
+    if (std::set_new_handler(allocation_failure)) return 21;
+    try { ::operator new(impossible); return 22; } catch (const std::bad_alloc&) {}
+    if (attempts != 1 || std::get_new_handler()) return 23;
+    try { ::operator new(impossible); return 24; } catch (const std::bad_alloc&) {}
+    void* small = ::operator new(16);
+    if (!small) return 25;
+    ::operator delete(small);
+    {
+        auto original = saved();
+        auto copy = original;
+        original = nullptr;
+        try { std::rethrow_exception(copy); return 26; }
+        catch (const Aligned& a) {
+            if (a.value != 73 || reinterpret_cast<unsigned long long>(&a) % 64) return 27;
+        }
+    }
     if (observe(0) != 17 || drops != 1) return 1;
-    for (int n = 1; n <= 9; ++n)
+    for (int n = 1; n <= 10; ++n)
         if (observe(n) != n) return 10 + n;
-    if (drops != 11) return 2;
+    if (drops != 12) return 2;
     try { partial(); return 3; } catch (int) {}
-    if (drops != 12) return 4;
+    if (drops != 13) return 4;
     try {
         try { select_fn()(1); return 5; }
         catch (...) {
@@ -83,7 +126,7 @@ int main() {
         }
     } catch (int v) { if (v != 31) return 7; }
     try { instance()->run(); return 8; } catch (int v) { if (v != 31) return 9; }
-    return observe(0) == 17 && drops == 13 ? 0 : 20;
+    return observe(0) == 17 && drops == 14 ? 0 : 20;
 }
 """
 

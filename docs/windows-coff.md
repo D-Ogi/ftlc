@@ -49,10 +49,14 @@ Keep exceptions inside the image. They cannot cross C entry points, DLL
 boundaries, or code that uses native Microsoft C++ exceptions. A native
 throwing operator new can still terminate the process on allocation failure.
 Use a provider built with the same FTLC option for tests of that path.
+The test includes a replacement scalar operator new. It checks that a
+new handler registered in another object is called once and can clear
+itself. There is one shared handler per image. The test does not replace
+any operators in the compiler or the Windows runtime.
 The option does not implement Windows exception unwinding. It is not a
 complete C++ ABI. Do not rely on arbitrary pointer conversions, types
 local to inline functions, or recovery after the runtime runs out of
-storage for the exception itself.
+storage for the exception itself. The runtime aborts in that last case.
 
 Run `python tests/windows-exceptions.py ..\stage2\ftlc-win64.exe` with
 clang-cl and lld-link on PATH. The test compiles three objects separately,
