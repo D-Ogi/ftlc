@@ -1416,8 +1416,9 @@ Expr* Parser::temp_root(Expr* x, usize tmark) {
 
 Stmt* Parser::destroy_var(Var* v) {
     SrcLoc loc = v->loc;
-    if (v->ty->is_owning()) return expr_stmt(destroy_any(var_ref(v, loc)), loc);
-    if (v->ty->is_struct()) {
+    Type* vt = (v->ty->kind == TypeKind::Ref && v->ty->copy_in) ? v->ty->base : v->ty;
+    if (vt->is_owning()) return expr_stmt(destroy_any(var_ref(v, loc)), loc);
+    if (vt->is_struct()) {
         Stmt* s = expr_stmt(destroy(var_ref(v, loc), false), loc);
         s->var = v;
         return s;
@@ -1810,12 +1811,17 @@ Var* Parser::outer_var(u32 sym, u32 ns, Type* ty, bool tls, bool is_const, SrcLo
     if (!g) {
         g = arena().make<Var>();
         g->name = sym;
+        g->ns = ns;
+        g->in_std = in_user_std_ || (ns < nss_.size() && nss_[ns].in_std)
+            || (cur_class_ && cur_class_->sd && cur_class_->sd->in_std) || (fn_ && fn_->in_std);
         g->ty = ty;
         g->loc = loc;
         g->global = true;
+        g->runtime = in_runtime();
         g->tls = tls;
         g->is_const = is_const;
         g->undefined = undef;
+        if (tls && undef) g->tls_undef = true;
         g->data().assign(ty->size, 0);
         prog_.globals.push_back(g);
     }
@@ -2002,7 +2008,10 @@ Stmt* Parser::local_decl() {
                 g = outer_var(gname, gname != name ? 0u : cur_ns_, ty, ds.is_tls, cst, dloc, false, gname == name);
                 if (prog_.globals.size() > known && !in_runtime()) {
                     if (attrs_in(ds.from, pos_).fn & FnAttr::Weak || pragma_weak(name)) g->weak_undef = true;
-                    else if (!(fn_ && fn_->declared_inline)) g->undefined = true;
+                    else if (lex_options.coff || !(fn_ && fn_->declared_inline)) {
+                        g->undefined = true;
+                        if (ds.is_tls) g->tls_undef = true;
+                    }
                 }
             }
             {
@@ -2094,6 +2103,28 @@ Stmt* Parser::local_decl() {
                     g->const_value = cv;
                 }
                 if (cxx() && ds.is_constexpr) g->is_const = true;
+            }
+            if (lex_options.coff) {
+                if (!again) {
+                    g->member_name = name;
+                    bool obj_inline_fn = cxx() && fn_ && !in_runtime() && !fn_->runtime && !fn_->extern_c
+                        && fn_->c_linkage != 1 && !(fn_->attrs & FnAttr::Internal)
+                        && !(fn_->cls && fn_->cls->sd && (fn_->cls->sd->is_closure || fn_->cls->sd->local_class))
+                        && (fn_->declared_inline || fn_->in_class || fn_->tmpl_inst || fn_->inline_out_of_class
+                            || (fn_->cls && fn_->cls->sd && (fn_->cls->sd->tmpl || fn_->cls->sd->spec_of)));
+                    if (obj_inline_fn) {
+                        g->is_inline = true;
+                        g->local_fn = fn_;
+                        u32 dup = 0;
+                        for (const FnStatic& s : fn_statics_)
+                            if (s.fn == fn_ && s.name == name) ++dup;
+                        g->local_scope_idx = dup;
+                    } else {
+                        g->internal_linkage = true;
+                    }
+                }
+            } else {
+                g->internal_linkage = true;
             }
             if (!again) prog_.globals.push_back(g);
             if (!early) declare(name, EntryKind::Var, g, 0, dloc);
@@ -3561,8 +3592,14 @@ Stmt* Parser::finish_return(Expr* e, const ReturnSyntax& syntax) {
                     && mk != MoveSource::None && (mk != MoveSource::RRef || !obj_const(e))
                     && !(post_exit_ && post_exit_->fn == fn_ && obj_const(e))) {
                     val = bin(ExprKind::Assign, rt, slot, e);
-                    for (u32 off = 0; off < 24; off += 8)
-                        val = comma(val, assign(member(e, off, long_type), int_lit(0, long_type)));
+                    for (u32 off = 0; off < rt->size; off += 8)
+                        val = comma(val, assign(member(e, off, long_type),
+#if defined(FTL_ABI_WIN64)
+                                                int_lit(rt->is_string() && off == 24 ? 15 : 0, long_type)
+#else
+                                                int_lit(0, long_type)
+#endif
+                                                ));
                 } else {
                     val = copy_owning(slot, e, loc, true);
                 }
@@ -4326,6 +4363,27 @@ Stmt* Parser::statement_inner() {
         }
         return body;
     }
+#if defined(FTL_ABI_WIN64)
+    if (stmt_word && is_ident(S___try) && peek(1).kind == Tok::LBrace) {
+        next();
+        Stmt* body = block();
+        if (is_ident(S___except)) {
+            next();
+            skip_parens();
+            skip_braces();
+            return body;
+        }
+        if (is_ident(S___finally)) {
+            next();
+            Stmt* fin = block();
+            Stmt* b = mk_stmt(StmtKind::Block, loc);
+            b->list().push_back(body);
+            b->list().push_back(fin);
+            return b;
+        }
+        return body;
+    }
+#endif
     if (is(Tok::KwUsing) && peek(1).kind == Tok::KwEnum) {
         pos_ += 2;
         Type* et;
@@ -5072,6 +5130,21 @@ void Parser::skip_statement() {
         }
         return;
     }
+#if defined(FTL_ABI_WIN64)
+    if (is_ident(S___try) && peek(1).kind == Tok::LBrace) {
+        next();
+        skip_braces();
+        if (is_ident(S___except)) {
+            next();
+            skip_parens();
+            skip_braces();
+        } else if (is_ident(S___finally)) {
+            next();
+            skip_braces();
+        }
+        return;
+    }
+#endif
     if (lex_options.cxx26 && is(Tok::KwTemplate) && peek(1).kind == Tok::KwFor) next();
     if (is(Tok::KwFor) || is(Tok::KwWhile) || is(Tok::KwSwitch)) {
         next();

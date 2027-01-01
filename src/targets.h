@@ -34,7 +34,9 @@ struct OsInfo {
     u32 max_page;
 };
 
-#if defined(FTL_ARCH_X64)
+#if defined(FTL_ARCH_X64) && defined(FTL_ABI_WIN64)
+inline constexpr ArchInfo arch_info{"x64", Arch::X64, 8, true, false, LongDouble::Double, 62};
+#elif defined(FTL_ARCH_X64)
 inline constexpr ArchInfo arch_info{"x64", Arch::X64, 8, true, true, LongDouble::X87, 62};
 #elif defined(FTL_ARCH_A64) && defined(FTL_OS_MACOS)
 inline constexpr ArchInfo arch_info{"a64", Arch::A64, 8, true, true, LongDouble::Double, 0};
@@ -175,6 +177,18 @@ constexpr TargetOps target_ops() { return {}; }
 inline constexpr bool target_args_right_to_left = per_arch(true, false, true);
 inline constexpr u32 target_function_align = per_arch(1u, 4u, 1u);
 inline constexpr i64 target_pthread_stack_min = per_arch<i64>(16384, target_os_macos ? 16384 : 131072, 16384);
+#if defined(FTL_ABI_WIN64)
+inline constexpr u32 target_long_double_size = 8;
+inline constexpr int target_int_arg_regs = 4;
+inline constexpr int target_fp_arg_regs = 4;
+inline constexpr u32 target_ptr_size = arch_info.ptr_size;
+inline constexpr u32 target_long_size = 8;
+inline constexpr bool target_lp64 = false;
+inline i64 target_char_min() { return plain_char_signed ? -128 : 0; }
+inline i64 target_char_max() { return plain_char_signed ? 127 : 255; }
+inline constexpr i64 target_wchar_min = 0;
+inline constexpr i64 target_wchar_max = 0xffffLL;
+#else
 inline constexpr u32 target_long_double_size = target_os_macos ? 8 : 16;
 inline constexpr int target_int_arg_regs = per_arch(6, 8, 6);
 inline constexpr int target_fp_arg_regs = 8;
@@ -185,6 +199,7 @@ inline i64 target_char_min() { return plain_char_signed ? -128 : 0; }
 inline i64 target_char_max() { return plain_char_signed ? 127 : 255; }
 inline constexpr i64 target_wchar_min = arch_info.wchar_signed ? -2147483647LL - 1 : 0;
 inline constexpr i64 target_wchar_max = arch_info.wchar_signed ? 2147483647LL : 0xffffffffLL;
+#endif
 
 inline String target_name() { return String(arch_info.name) + "-" + String(os_info.name); }
 

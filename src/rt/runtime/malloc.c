@@ -457,6 +457,10 @@ __attribute__((noinline)) void __ftl_big_give(char* b) {
   if (b) __ftl_big_unmap(b);
 }
 __attribute__((noinline)) void* __ftl_malloc_slow(unsigned long n) {
+#if defined(_WIN64)
+  __ftl_last_block_zeroed = 0;
+  return malloc(n ? n : 1);
+#else
   if (__FTL_HARD && !__ftl_heap_key) __ftl_heap_key_init();
   if (n > 1048576) {
     if (n > 0x7fffffffffffL) { errno = 12; return 0; }
@@ -545,6 +549,7 @@ __attribute__((noinline)) void* __ftl_malloc_slow(unsigned long n) {
   }
   if (c > __FTL_HL_MAX) *(long*)(p - 8) = __FTL_TAG(p);
   return p;
+#endif
 }
 void* malloc(unsigned long n) {
   if (n <= 1024) {
@@ -684,6 +689,12 @@ void free(void* p) {
   __ftl_free_lists[hc] = c;
 }
 char* __ftl_alloc(long n) {
+#if defined(_WIN64)
+  if (n < 0) __ftl_out_of_memory();
+  char* p = (char*)calloc(1, (unsigned long)(n ? n : 1));
+  if (!p) __ftl_out_of_memory();
+  return p;
+#else
   if ((unsigned long)n <= 1024) {
     long c = (n + 15) >> 4;
     char* p = __ftl_free_lists[c];
@@ -705,6 +716,7 @@ char* __ftl_alloc(long n) {
   if (!p) __ftl_out_of_memory();
   if (!__ftl_last_block_zeroed) memset(p, 0, (unsigned long)(n < __FTL_BIG_KEEP ? n : __FTL_BIG_KEEP));
   return p;
+#endif
 }
 char* __ftl_alloc_raw(long n) {
   char* p = (char*)malloc((unsigned long)n + !n);
@@ -715,6 +727,11 @@ void* __ftl_operator_new(unsigned long n) { return __ftl_alloc_raw((long)n); }
 void __ftl_operator_delete(void* p) { free(p); }
 __thread long __ftl_node_freed[__FTL_HL_MAX + 1];
 char* __ftl_node_take(long n) {
+#if defined(_WIN64)
+  char* p = (char*)malloc((unsigned long)(n > 0 ? n : 1));
+  if (!p) __ftl_out_of_memory();
+  return p;
+#else
   if ((unsigned long)n <= 1024) {
     long c = n > 0 ? (n + 15) >> 4 : 1;
     char* p = __ftl_free_lists[c];
@@ -731,8 +748,14 @@ char* __ftl_node_take(long n) {
     }
   }
   return __ftl_alloc(n);
+#endif
 }
 __attribute__((noinline)) char* __ftl_node_alloc(long n) {
+#if defined(_WIN64)
+  char* p = (char*)calloc(1, (unsigned long)(n > 0 ? n : 1));
+  if (!p) __ftl_out_of_memory();
+  return p;
+#else
   if ((unsigned long)(n - 1) < 1024) {
     long c = (n + 15) >> 4;
     char* p = __ftl_run_next[c];
@@ -743,9 +766,14 @@ __attribute__((noinline)) char* __ftl_node_alloc(long n) {
     }
   }
   return __ftl_alloc(n);
+#endif
 }
 void __ftl_node_free(char* p, long n) {
   if (!p) return;
+#if defined(_WIN64)
+  if (n >= (1L << 20)) _aligned_free(p);
+  else free(p);
+#else
   if ((unsigned long)(n - 1) >= 1024) {
     free(p);
     return;
@@ -762,6 +790,7 @@ void __ftl_node_free(char* p, long n) {
     __FTL_SPARE_UNLOCK();
     __ftl_free_lists[c] = 0;
   }
+#endif
 }
 unsigned long malloc_usable_size(void* p) {
   if (!p) return 0;
@@ -787,9 +816,8 @@ void* calloc(unsigned long n, unsigned long m) {
 _Alignas(16) char __ftl_exc_spare[4][512];
 int __ftl_exc_turn;
 char* __ftl_alloc_exc(long n) {
-  if ((unsigned long)n <= 1024 && __ftl_free_lists[(n + 15) >> 4]) return __ftl_alloc(n);
-  char* p = (char*)__ftl_malloc_slow((unsigned long)n);
-  if (p) return __ftl_last_block_zeroed ? p : (char*)memset(p, 0, (unsigned long)n);
+  char* p = (char*)calloc(1, (unsigned long)(n > 0 ? n : 1));
+  if (p) return p;
   if (n > 496) __ftl_out_of_memory();
   p = __ftl_exc_spare[__FTL_XADD4(&__ftl_exc_turn, 1) & 3] + 16;
   return (char*)memset(p, 0, 496);

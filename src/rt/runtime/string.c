@@ -1,6 +1,192 @@
 // MIT License, see LICENSE
 // Copyright (c) 2026 Rysana, Inc.
 
+#if defined(_WIN64)
+#ifdef __cplusplus
+void* __ftl_win_op_new(unsigned long);
+void __ftl_win_op_del(void*);
+static inline char* __ftl_win_salloc(long cap) {
+  unsigned long bytes = (unsigned long)(cap + 1);
+  if (bytes >= 4096) {
+    unsigned long base = (unsigned long)__ftl_win_op_new(bytes + 39);
+    if (!base) __ftl_out_of_memory();
+    void* p = (void*)((base + 39) & ~31UL);
+    ((unsigned long*)p)[-1] = base;
+    return (char*)p;
+  }
+  char* p = (char*)__ftl_win_op_new(bytes);
+  if (!p) __ftl_out_of_memory();
+  return p;
+}
+static inline void __ftl_win_sfree(char* p, long cap) {
+  unsigned long bytes = (unsigned long)(cap + 1);
+  if (bytes >= 4096) {
+    unsigned long base = ((unsigned long*)p)[-1];
+    __ftl_win_op_del((void*)base);
+    return;
+  }
+  __ftl_win_op_del(p);
+}
+#else
+static inline char* __ftl_win_salloc(long cap) {
+  char* p = (char*)malloc((unsigned long)(cap + 1));
+  if (!p) __ftl_out_of_memory();
+  return p;
+}
+static inline void __ftl_win_sfree(char* p, long cap) { (void)cap; free(p); }
+#endif
+static inline long __ftl_win_grow_cap(long cur, long need) {
+  long c = cur + (cur >> 1);
+  if (c < need) c = need;
+  if (c < 31) c = 31;
+  return c | 15L;
+}
+void __ftl_str_reserve(struct __ftl_string* s, long need) {
+  long cap = __ftl_scap(s);
+  if (need <= cap) {
+    if (s->cap < 15) s->cap = 15;
+    return;
+  }
+  long nc = __ftl_win_grow_cap(cap, need);
+  long len = s->n;
+  char* d = __ftl_win_salloc(nc);
+  if (len > 0) memcpy(d, __ftl_sdata(s), (unsigned long)len);
+  d[len] = 0;
+  if (s->cap > 15) __ftl_win_sfree(s->p, s->cap);
+  s->p = d;
+  s->n = len;
+  s->cap = nc;
+}
+void __ftl_str_free(struct __ftl_string* s) {
+  if (s->cap > 15) __ftl_win_sfree(s->p, s->cap);
+  __ftl_sinit(s);
+}
+void __ftl_str_set(struct __ftl_string* s, const char* p, long n) {
+  long cap = __ftl_scap(s);
+  if (n <= cap) {
+    char* d = __ftl_sdata(s);
+    if (n > 0) memmove(d, p, (unsigned long)n);
+    __ftl_ssetlen(s, n);
+    return;
+  }
+  long nc = __ftl_win_grow_cap(cap, n);
+  char* d = __ftl_win_salloc(nc);
+  if (n > 0) memcpy(d, p, (unsigned long)n);
+  d[n] = 0;
+  if (s->cap > 15) __ftl_win_sfree(s->p, s->cap);
+  s->p = d;
+  s->n = n;
+  s->cap = nc;
+}
+void __ftl_str_set_cstr(struct __ftl_string* s, const char* p) { __ftl_str_set(s, p, strlen(p)); }
+void __ftl_str_set_char(struct __ftl_string* s, int c) {
+  char b[1];
+  b[0] = (char)c;
+  __ftl_str_set(s, b, 1);
+}
+void __ftl_str_copy(struct __ftl_string* d, struct __ftl_string* s) {
+  if (d == s) return;
+  __ftl_str_set(d, __ftl_sdata(s), s->n);
+}
+void __ftl_str_append_raw(struct __ftl_string* s, const char* p, long n) {
+  long len = s->n, need = len + n, cap = __ftl_scap(s);
+  if (need <= cap) {
+    char* d = __ftl_sdata(s);
+    if (n > 0) memmove(d + len, p, (unsigned long)n);
+    __ftl_ssetlen(s, need);
+    return;
+  }
+  long nc = __ftl_win_grow_cap(cap, need);
+  char* d = __ftl_win_salloc(nc);
+  if (len > 0) memcpy(d, __ftl_sdata(s), (unsigned long)len);
+  if (n > 0) memcpy(d + len, p, (unsigned long)n);
+  d[need] = 0;
+  if (s->cap > 15) __ftl_win_sfree(s->p, s->cap);
+  s->p = d;
+  s->n = need;
+  s->cap = nc;
+}
+void __ftl_str_cat(struct __ftl_string* s, const char* a, long na, const char* b, long nb) {
+  long n = na + nb, cap = __ftl_scap(s);
+  if (n <= cap) {
+    char* d = __ftl_sdata(s);
+    if (na > 0) memmove(d, a, (unsigned long)na);
+    if (nb > 0) memmove(d + na, b, (unsigned long)nb);
+    __ftl_ssetlen(s, n);
+    return;
+  }
+  long nc = __ftl_win_grow_cap(cap, n);
+  char* d = __ftl_win_salloc(nc);
+  if (na > 0) memcpy(d, a, (unsigned long)na);
+  if (nb > 0) memcpy(d + na, b, (unsigned long)nb);
+  d[n] = 0;
+  if (s->cap > 15) __ftl_win_sfree(s->p, s->cap);
+  s->p = d;
+  s->n = n;
+  s->cap = nc;
+}
+void __ftl_str_append(struct __ftl_string* d, struct __ftl_string* s) {
+  __ftl_str_append_raw(d, __ftl_sdata(s), s->n);
+}
+__attribute__((always_inline)) void __ftl_str_append_sub(struct __ftl_string* d, struct __ftl_string* s, long pos, long n) {
+  long sn = s->n;
+  if (pos > sn) pos = sn;
+  if (n < 0 || n > sn - pos) n = sn - pos;
+  __ftl_str_append_raw(d, __ftl_sdata(s) + pos, n);
+}
+void __ftl_str_append_cstr(struct __ftl_string* d, const char* p) { __ftl_str_append_raw(d, p, strlen(p)); }
+__attribute__((always_inline)) void __ftl_str_push(struct __ftl_string* s, int c) {
+  long k = s->n;
+  if (k < __ftl_scap(s)) {
+    char* d = __ftl_sdata(s);
+    d[k] = (char)c;
+    d[k + 1] = 0;
+    s->n = k + 1;
+    if (s->cap < 15) s->cap = 15;
+    return;
+  }
+  char b[1];
+  b[0] = (char)c;
+  __ftl_str_append_raw(s, b, 1);
+}
+void __ftl_str_fill(struct __ftl_string* s, long n, int c) {
+  __ftl_str_reserve(s, n);
+  char* d = __ftl_sdata(s);
+  for (long i = 0; i < n; i++) d[i] = (char)c;
+  __ftl_ssetlen(s, n);
+}
+void __ftl_str_resize_zeroed(struct __ftl_string* s, long n) {
+  long len = s->n;
+  if (n > len) {
+    __ftl_str_reserve(s, n);
+    char* d = __ftl_sdata(s);
+    for (long i = len; i < n; i++) d[i] = 0;
+  }
+  __ftl_ssetlen(s, n);
+}
+long __ftl_str_capacity(struct __ftl_string* s) { return __ftl_scap(s); }
+void __ftl_str_shrink(struct __ftl_string* s) {
+  if (s->cap <= 15) return;
+  long n = s->n, old_cap = s->cap;
+  char* old_p = s->p;
+  if (n <= 15) {
+    __ftl_sinit(s);
+    if (n > 0) memcpy(s->buf, old_p, (unsigned long)n);
+    s->buf[n] = 0;
+    s->n = n;
+    __ftl_win_sfree(old_p, old_cap);
+    return;
+  }
+  long nc = n | 15L;
+  if (nc >= old_cap) return;
+  char* q = __ftl_win_salloc(nc);
+  memcpy(q, old_p, (unsigned long)n + 1);
+  __ftl_win_sfree(old_p, old_cap);
+  s->p = q;
+  s->cap = nc;
+}
+const char* __ftl_str_cstr(struct __ftl_string* s) { return __ftl_sdata(s); }
+#else
 long __ftl_str_usable(char* p) {
   long hc = __ftl_hl_class(p);
   return hc ? hc << 4 : *(long*)(p - 16) & 0xffffffffffffL;
@@ -268,6 +454,7 @@ void __ftl_str_shrink(struct __ftl_string* s) {
   __ftl_ssetlen(s, n);
 }
 const char* __ftl_str_cstr(struct __ftl_string* s) { return __ftl_sdata(s); }
+#endif
 long __ftl_mismatch_words(const char* x, const char* y, long n);
 long __ftl_mismatch(const char* x, const char* y, long n) {
   if (__FTL_WIDE_MEM && n >= 32) return __ftl_mismatch32(x, y, n);
@@ -357,6 +544,9 @@ int __ftl_str_cmp(struct __ftl_string* a, struct __ftl_string* b) {
 }
 __attribute__((noinline)) int __ftl_str_lt_heap(struct __ftl_string* a, struct __ftl_string* b) { return __ftl_str_cmp(a, b) < 0; }
 int __ftl_str_lt(struct __ftl_string* a, struct __ftl_string* b) {
+#if defined(_WIN64)
+  return __ftl_str_cmp(a, b) < 0;
+#else
   if ((((signed char*)a)[23] | ((signed char*)b)[23]) >= 0) {
     const unsigned long* x = (const unsigned long*)a;
     const unsigned long* y = (const unsigned long*)b;
@@ -368,6 +558,7 @@ int __ftl_str_lt(struct __ftl_string* a, struct __ftl_string* b) {
     return __builtin_bswap64(p) < __builtin_bswap64(q);
   }
   return __ftl_str_lt_heap(a, b);
+#endif
 }
 int __ftl_str_cmp_cstr(struct __ftl_string* a, const char* p) { return __ftl_str_cmp_raw(a, p, strlen(p)); }
 __attribute__((noinline)) int __ftl_memeq_long(const char* x, const char* y, long n) {
@@ -396,12 +587,16 @@ __attribute__((noinline)) int __ftl_str_eq_heap(struct __ftl_string* a, struct _
   return __ftl_memeq(x, y, n);
 }
 int __ftl_str_eq(struct __ftl_string* a, struct __ftl_string* b) {
+#if defined(_WIN64)
+  return __ftl_str_eq_heap(a, b);
+#else
   if ((((signed char*)a)[23] | ((signed char*)b)[23]) >= 0) {
     const unsigned long* x = (const unsigned long*)a;
     const unsigned long* y = (const unsigned long*)b;
     return ((x[0] ^ y[0]) | (x[1] ^ y[1]) | (x[2] ^ y[2])) == 0;
   }
   return __ftl_str_eq_heap(a, b);
+#endif
 }
 unsigned long __ftl_mum(unsigned long a, unsigned long b) { return a * b ^ __builtin_ftl_mulhi_u64(a, b); }
 unsigned long __ftl_shash3(unsigned long w0, unsigned long w1, unsigned long w2) {
@@ -441,11 +636,15 @@ __attribute__((noinline)) unsigned long __ftl_hash_heap(struct __ftl_string* s) 
   return __ftl_shash3(b[0], b[1], b[2] | (unsigned long)n << 56);
 }
 __attribute__((noinline)) unsigned long __ftl_str_hash(struct __ftl_string* s) {
+#if defined(_WIN64)
+  return __ftl_hash_str(__ftl_sdata(s), __ftl_slen(s));
+#else
   if (((signed char*)s)[23] >= 0) {
     const unsigned long* w = (const unsigned long*)s;
     return __ftl_shash3(w[0], w[1], w[2]);
   }
   return __ftl_hash_heap(s);
+#endif
 }
 __attribute__((always_inline)) int __ftl_str_eq_raw(struct __ftl_string* a, const char* p, long n) {
   return __ftl_slen(a) == n && __ftl_memeq(__ftl_sdata(a), p, n);
@@ -479,6 +678,7 @@ void __ftl_str_substr(struct __ftl_string* d, struct __ftl_string* s, long pos, 
   if (pos > sn) pos = sn;
   if (n < 0 || n > sn - pos) n = sn - pos;
   const char* p = __ftl_sdata(s) + pos;
+#if !defined(_WIN64)
   if (n <= 22 && ((signed char*)d)[23] >= 0 && d != s) {
     unsigned long q = (unsigned long)p;
     if ((q & 4095) <= 4096 - 24) {
@@ -498,6 +698,7 @@ void __ftl_str_substr(struct __ftl_string* d, struct __ftl_string* s, long pos, 
     __ftl_spad(d, n);
     return;
   }
+#endif
   __ftl_str_set(d, p, n);
 }
 void* __ftl_memchr_long(const void* s, int c, unsigned long n);
@@ -565,8 +766,12 @@ long __ftl_find_raw(const char* h, long hn, const char* p, long n, long from) {
 }
 void __ftl_str_from_digits(struct __ftl_string* d, const char* p, long n) {
   __ftl_sinit(d);
+#if defined(_WIN64)
+  __ftl_str_set(d, p, n);
+#else
   memcpy((char*)d, p, (unsigned long)n);
   ((unsigned char*)d)[23] = (unsigned char)n;
+#endif
 }
 static unsigned long __ftl_swar8(unsigned x) {
   unsigned long w = x / 10000u | (unsigned long)(x % 10000u) << 32;
@@ -576,6 +781,14 @@ static unsigned long __ftl_swar8(unsigned x) {
   return q | (w - q * 10u) << 8;
 }
 static void __ftl_str_from_dec(struct __ftl_string* d, unsigned long u, int neg) {
+#if defined(_WIN64)
+  char b[24];
+  int i = __ftl_fmt_u64(b, u);
+  if (neg) b[--i] = '-';
+  __ftl_sinit(d);
+  __ftl_str_set(d, b + i, 24 - i);
+  return;
+#else
   unsigned long w0, w1 = 0;
   long n;
   if (u < 100) {
@@ -617,6 +830,7 @@ static void __ftl_str_from_dec(struct __ftl_string* d, unsigned long u, int neg)
   o[0] = w0;
   o[1] = w1;
   o[2] = w2 | (unsigned long)n << 56;
+#endif
 }
 void __ftl_str_from_i64(struct __ftl_string* d, long v) {
   __ftl_str_from_dec(d, v < 0 ? 0UL - (unsigned long)v : (unsigned long)v, v < 0);

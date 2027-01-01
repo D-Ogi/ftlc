@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #pragma once
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -128,13 +129,41 @@ bool read_whole(const char* path, char* to, usize n, String& stamp) {
 }
 
 StringView read_included_file(const char* path, String& owned) {
-    StringView got;
-    if (read_small_file(path, [&](usize n) {
-            char* buf = static_cast<char*>(Ftl::arena().alloc(n, 1));
-            got = StringView(buf, n);
-            return buf;
-        }))
-        return got.substr(bom_size(got.data(), got.size()));
+    if (int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC); fd >= 0) {
+        char stack_buf[65536];
+        usize n = 0;
+        long k = 0;
+        while (n < sizeof stack_buf) {
+            k = read(fd, stack_buf + n, sizeof stack_buf - n);
+            if (k < 0) {
+                if (errno == EINTR) continue;
+                int err = errno;
+                close(fd);
+                if (err == EISDIR) Ftl::fatal("cannot include '%s': not a regular file", path);
+                owned = read_source(path);
+                return owned;
+            }
+            if (k == 0) break;
+            n += usize(k);
+#if defined(FTL_OS_WINDOWS) || defined(__ftl_windows__) || defined(_WIN32)
+            if (n < sizeof stack_buf) break;
+#endif
+        }
+        if (n < sizeof stack_buf) {
+            close(fd);
+            char* buf = n ? static_cast<char*>(Ftl::arena().alloc(n, 1)) : stack_buf;
+            if (n) std::memcpy(buf, stack_buf, n);
+            Ftl::Track::read(path, StringView(buf, n));
+            usize b = bom_size(buf, n);
+            return StringView(buf + b, n - b);
+        }
+        owned.assign(stack_buf, n);
+        read_rest(fd, owned, -1, path);
+        close(fd);
+        Ftl::Track::read(path, owned);
+        if (usize b = bom_size(owned.data(), owned.size())) owned.erase(0, b);
+        return owned;
+    }
     owned = read_source(path);
     return owned;
 }
@@ -173,6 +202,182 @@ struct IncludeFiles {
     usize quote_dirs = 0;
     UnorderedMap<String, String> exists_cache{};
     UnorderedMap<String, String> canon_cache{};
+    struct DirEntry {
+        u8 dtype = 0;
+        u64 ino = 0;
+    };
+    struct DirInfo {
+        bool exists = false;
+        UnorderedMap<String, DirEntry> entries{};
+    };
+    UnorderedMap<String, DirInfo> dir_cache{};
+    String cwd_norm{};
+
+    static void lower_ascii_inplace(String& s) {
+#if defined(FTL_OS_WINDOWS) || defined(__ftl_windows__) || defined(_WIN32)
+        for (char& ch : s)
+            if (ch >= 'A' && ch <= 'Z') ch = char(ch + ('a' - 'A'));
+#else
+        (void)s;
+#endif
+    }
+    const String& get_cwd_norm() {
+        if (cwd_norm.empty()) {
+            char buf[4096];
+            if (getcwd(buf, sizeof buf)) {
+                cwd_norm = buf;
+                for (char& ch : cwd_norm) if (ch == '\\') ch = '/';
+                lower_ascii_inplace(cwd_norm);
+                while (cwd_norm.size() > 1 && cwd_norm.back() == '/'
+                       && !(cwd_norm.size() == 3 && cwd_norm[1] == ':'))
+                    cwd_norm.pop_back();
+            }
+        }
+        return cwd_norm;
+    }
+    bool normalize_abs(const String& raw, String& out) {
+        String s;
+        s.reserve(raw.size() + 64);
+        bool is_abs = false;
+#if defined(FTL_OS_WINDOWS) || defined(__ftl_windows__) || defined(_WIN32)
+        if (raw.size() >= 2 && raw[1] == ':') {
+            if (raw.size() >= 3 && (raw[2] == '/' || raw[2] == '\\')) is_abs = true;
+            else return false; // drive-relative, fall back to stat
+        } else if (raw.size() >= 2 && (raw[0] == '/' || raw[0] == '\\') && (raw[1] == '/' || raw[1] == '\\')) {
+            return false; // UNC share, fall back to stat
+        } else if (!raw.empty() && (raw[0] == '/' || raw[0] == '\\')) {
+            const String& cwd = get_cwd_norm();
+            if (cwd.size() >= 2 && cwd[1] == ':') {
+                s.append(cwd.data(), 2);
+                is_abs = true;
+            } else return false;
+        }
+#else
+        if (!raw.empty() && raw[0] == '/') is_abs = true;
+#endif
+        if (!is_abs) {
+            const String& cwd = get_cwd_norm();
+            if (cwd.empty()) return false;
+            s = cwd;
+            if (s.back() != '/') s.push_back('/');
+        }
+        s += raw;
+        for (char& ch : s) if (ch == '\\') ch = '/';
+        lower_ascii_inplace(s);
+        // Normalize '.', '..', and '//'
+        usize root_len = 0;
+#if defined(FTL_OS_WINDOWS) || defined(__ftl_windows__) || defined(_WIN32)
+        if (s.size() >= 3 && s[1] == ':' && s[2] == '/') root_len = 3;
+        else return false;
+#else
+        if (!s.empty() && s[0] == '/') root_len = 1;
+        else return false;
+#endif
+        Vec<StringView> parts;
+        for (usize i = root_len; i < s.size();) {
+            while (i < s.size() && s[i] == '/') ++i;
+            if (i >= s.size()) break;
+            usize j = i;
+            while (j < s.size() && s[j] != '/') ++j;
+            StringView seg(s.data() + i, j - i);
+            if (seg == ".") {
+            } else if (seg == "..") {
+                if (!parts.empty()) parts.pop_back();
+            } else {
+                parts.push_back(seg);
+            }
+            i = j;
+        }
+        out.clear();
+        out.reserve(s.size());
+        out.append(s.data(), root_len);
+        for (usize k = 0; k < parts.size(); ++k) {
+            if (k) out.push_back('/');
+            out.append(parts[k]);
+        }
+        return true;
+    }
+    static bool split_parent(const String& norm, String& parent, StringView& leaf) {
+        usize root_len = 1;
+#if defined(FTL_OS_WINDOWS) || defined(__ftl_windows__) || defined(_WIN32)
+        root_len = 3; // "x:/"
+#endif
+        if (norm.size() <= root_len) return false;
+        usize sl = norm.rfind('/');
+        if (sl == String::npos || sl < root_len - 1) return false;
+        if (sl < root_len) parent.assign(norm.data(), root_len);
+        else parent.assign(norm.data(), sl);
+        leaf = StringView(norm.data() + sl + 1, norm.size() - sl - 1);
+        return !leaf.empty();
+    }
+    const DirInfo& load_dir_exact(const String& norm_dir) {
+        auto [it, fresh] = dir_cache.try_emplace(norm_dir);
+        if (!fresh) return it->second;
+        DIR* d = opendir(norm_dir.c_str());
+        if (!d) {
+            it->second.exists = false;
+            return it->second;
+        }
+        it->second.exists = true;
+        while (struct dirent* e = readdir(d)) {
+            if (e->d_name[0] == '.' && (!e->d_name[1] || (e->d_name[1] == '.' && !e->d_name[2]))) continue;
+            String nm(e->d_name);
+            lower_ascii_inplace(nm);
+            it->second.entries.try_emplace(std::move(nm), DirEntry{u8(e->d_type), u64(e->d_ino)});
+        }
+        closedir(d);
+        return it->second;
+    }
+    const DirInfo* get_dir(const String& norm_dir) {
+        if (auto it = dir_cache.find(norm_dir); it != dir_cache.end()) return &it->second;
+        // Walk up until we find a cached ancestor (or root), then check down without touching non-existent dirs!
+        Vec<String> chain;
+        String cur = norm_dir;
+        usize root_len = 1;
+#if defined(FTL_OS_WINDOWS) || defined(__ftl_windows__) || defined(_WIN32)
+        root_len = 3;
+#endif
+        while (cur.size() > root_len && !dir_cache.contains(cur)) {
+            chain.push_back(cur);
+            String parent;
+            StringView leaf;
+            if (!split_parent(cur, parent, leaf)) break;
+            cur = std::move(parent);
+        }
+        // Only check downward from a cached ancestor; if we hit root uncached, load target dir directly
+        // (avoids listing C:/ or D:/ root directories).
+        if (!dir_cache.contains(cur)) return &load_dir_exact(norm_dir);
+        for (usize k = chain.size(); k-- > 0;) {
+            const DirInfo& pinfo = dir_cache.find(cur)->second;
+            if (!pinfo.exists) {
+                dir_cache[chain[k]].exists = false;
+                cur = chain[k];
+                continue;
+            }
+            String parent;
+            StringView leaf;
+            split_parent(chain[k], parent, leaf);
+            auto eit = pinfo.entries.find(String(leaf));
+            if (eit == pinfo.entries.end() || (eit->second.dtype != DT_DIR && eit->second.dtype != DT_LNK && eit->second.dtype != DT_UNKNOWN)) {
+                dir_cache[chain[k]].exists = false;
+                cur = chain[k];
+                continue;
+            }
+            load_dir_exact(chain[k]);
+            cur = chain[k];
+        }
+        return &dir_cache.find(norm_dir)->second;
+    }
+    void ensure_base_dirs_loaded() {
+        if (base_dirs_loaded) return;
+        base_dirs_loaded = true;
+        for (const String& d : dirs) {
+            String nd;
+            if (normalize_abs(d, nd)) load_dir_exact(nd);
+        }
+    }
+    bool base_dirs_loaded = false;
+
     UnorderedMap<String, usize> sizes{};
     struct DirFds {
         Vec<int> fd{};
@@ -219,13 +424,14 @@ struct IncludeFiles {
         String n(name);
         if (at) *at = -1;
         if (n.empty()) return "";
-#if defined(__ftl_windows__)
-        std::ranges::replace(n, '\\', '/');
-        if (n.size() >= 3 && n[1] == ':' && n[2] == '/'
-            && ((n[0] >= 'A' && n[0] <= 'Z') || (n[0] >= 'a' && n[0] <= 'z')))
+        if (!Ftl::Track::on()) ensure_base_dirs_loaded();
+#if defined(FTL_OS_WINDOWS) || defined(__ftl_windows__) || defined(_WIN32)
+        for (char& ch : n) if (ch == '\\') ch = '/';
+        if (n[0] == '/' || (n.size() >= 3 && n[2] == '/' && ((n[0] >= 'A' && n[0] <= 'Z') || (n[0] >= 'a' && n[0] <= 'z')) && n[1] == ':'))
             return exists(n) ? n : "";
-#endif
+#else
         if (n[0] == '/') return exists(n) ? n : "";
+#endif
         if (!angle && from < 0)
             if (String path = dir + n; exists(path)) return path;
         bool skip = dirs.size() > 1 && !Ftl::Track::on();
@@ -276,9 +482,38 @@ struct IncludeFiles {
     }
     const String& id_of(const String& p, usize k = 0, const char* rel = nullptr) {
         auto [it, fresh] = exists_cache.try_emplace(p);
-        if (fresh)
-            if (usize n = 0; !(it->second = file_id(p, &n, rel ? dir_fd(k) : -1, rel)).empty() && n)
-                sizes.emplace(p, n);
+        if (!fresh) return it->second;
+        if (!Ftl::Track::on()) {
+            String norm;
+            String parent;
+            StringView leaf;
+            if (normalize_abs(p, norm) && split_parent(norm, parent, leaf)) {
+                const DirInfo* di = get_dir(parent);
+                if (!di->exists) return it->second; // empty -> does not exist
+                auto eit = di->entries.find(String(leaf));
+                if (eit == di->entries.end()) return it->second; // empty -> does not exist
+                u8 dt = eit->second.dtype;
+                if (dt == DT_DIR) return it->second; // directory, not includable file
+                if (dt == DT_REG) {
+#if defined(FTL_OS_WINDOWS) || defined(__ftl_windows__) || defined(_WIN32)
+                    if (eit->second.ino > 1) {
+                        it->second = String(1, norm[0]) + ":" + std::to_string(eit->second.ino);
+                    } else {
+                        it->second = norm;
+                    }
+                    return it->second;
+#else
+                    if (eit->second.ino != 0) {
+                        it->second = norm;
+                        return it->second;
+                    }
+#endif
+                }
+                // DT_LNK or DT_UNKNOWN: fall through to stat()
+            }
+        }
+        if (usize n = 0; !(it->second = file_id(p, &n, rel ? dir_fd(k) : -1, rel)).empty() && n)
+            sizes.emplace(p, n);
         return it->second;
     }
     usize size_of(const String& p) const {
@@ -631,7 +866,8 @@ struct IncludePlan : Ftl::ProgramFiles {
     u32 search_now = 0;
     IncludeFiles& search(u32 f) {
         if (searches.size() > 1 && search_of[f] != search_now)
-            search_now = search_of[f], std::tie(files->dirs, files->quote_dirs) = searches[search_now];
+            search_now = search_of[f], std::tie(files->dirs, files->quote_dirs) = searches[search_now],
+            files->base_dirs_loaded = false;
         return *files;
     }
     String key(const String& found, u32 s) const { return searches.size() > 1 ? found + '\n' + std::to_string(s) : found; }

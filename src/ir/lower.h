@@ -22,6 +22,7 @@ struct LowerOptions {
     bool call_scan = false;
     bool nonnull = false;
     bool link = false;
+    bool coff = false;
     const Vec<String>* units = nullptr;
     UnorderedSet<const Func*>* reached = nullptr;
     Vec<UndefinedUse>* undefined = nullptr;

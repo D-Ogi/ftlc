@@ -150,8 +150,8 @@ String ubsan_type_name(const Type* t, bool cxx) {
         case TypeKind::UChar: return "unsigned char";
         case TypeKind::Short: return "short int";
         case TypeKind::UShort: return "short unsigned int";
-        case TypeKind::Int: return "int";
-        case TypeKind::UInt: return "unsigned int";
+        case TypeKind::Int: return t->alt == 3 ? "long int" : "int";
+        case TypeKind::UInt: return t->alt == 3 ? "long unsigned int" : "unsigned int";
         case TypeKind::Long: return t->alt == 2 ? "long long int" : "long int";
         case TypeKind::ULong: return t->alt == 2 ? "long long unsigned int" : "long unsigned int";
         case TypeKind::Float: return "float";
@@ -179,7 +179,7 @@ Type *void_type, *bool_type, *char_type, *uchar_type, *short_type, *ushort_type,
     *ulong_type, *float_type, *double_type;
 Type *string_type, *char_ptr_type, *nullptr_type;
 Type *char8_type, *char16_type, *char32_type, *wchar_type;
-Type *schar_type, *llong_type, *ullong_type, *ldouble_type, *float32_type, *float64_type, *float32x_type;
+Type *schar_type, *llong_type, *ullong_type, *c_long_type, *c_ulong_type, *ldouble_type, *float32_type, *float64_type, *float32x_type;
 
 static Type* basic(TypeKind k, u32 size) {
     Type* t = arena().make<Type>();
@@ -222,14 +222,34 @@ void init() {
     char16_type->chr = 2;
     char32_type = basic(TypeKind::UInt, 4);
     char32_type->chr = 3;
-    wchar_type = basic(arch_info.wchar_signed ? TypeKind::Int : TypeKind::UInt, 4);
+    wchar_type = basic(
+#if defined(FTL_ABI_WIN64)
+        TypeKind::UShort, 2
+#else
+        lex_options.short_wchar ? TypeKind::UShort : (arch_info.wchar_signed ? TypeKind::Int : TypeKind::UInt),
+        lex_options.short_wchar ? 2u : 4u
+#endif
+    );
     wchar_type->chr = 4;
     schar_type = basic(TypeKind::Char, 1);
     schar_type->alt = 1;
+#if defined(FTL_ABI_WIN64)
     llong_type = basic(TypeKind::Long, 8);
     llong_type->alt = 2;
     ullong_type = basic(TypeKind::ULong, 8);
     ullong_type->alt = 2;
+    c_long_type = basic(TypeKind::Int, 4);
+    c_long_type->alt = 3;
+    c_ulong_type = basic(TypeKind::UInt, 4);
+    c_ulong_type->alt = 3;
+#else
+    llong_type = basic(TypeKind::Long, 8);
+    llong_type->alt = 2;
+    ullong_type = basic(TypeKind::ULong, 8);
+    ullong_type->alt = 2;
+    c_long_type = long_type;
+    c_ulong_type = ulong_type;
+#endif
     ldouble_type = basic(TypeKind::Double, target_long_double_size);
     ldouble_type->align = target_long_double_size;
     ldouble_type->alt = 1;
@@ -440,6 +460,8 @@ static String gxx_type(const Type* t, u8 cv = 0) {
         }
         case TypeKind::Short: return String(q) + "short int";
         case TypeKind::UShort: return String(q) + "short unsigned int";
+        case TypeKind::Int: if (t->alt == 3) return String(q) + "long int"; break;
+        case TypeKind::UInt: if (t->alt == 3) return String(q) + "long unsigned int"; break;
         case TypeKind::Long: return String(q) + (t->alt ? "long long int" : "long int");
         case TypeKind::ULong: return String(q) + (t->alt ? "long long unsigned int" : "long unsigned int");
         case TypeKind::Ptr:
@@ -544,8 +566,8 @@ const char* scalar_str(const Type* t) {
         case TypeKind::UChar: return "unsigned char";
         case TypeKind::Short: return "short";
         case TypeKind::UShort: return "unsigned short";
-        case TypeKind::Int: return "int";
-        case TypeKind::UInt: return "unsigned int";
+        case TypeKind::Int: return t->alt == 3 ? "long" : "int";
+        case TypeKind::UInt: return t->alt == 3 ? "unsigned long" : "unsigned int";
         case TypeKind::Long: return t->alt ? "long long" : "long";
         case TypeKind::ULong: return t->alt ? "unsigned long long" : "unsigned long";
         case TypeKind::Float: return t->alt ? "_Float32" : "float";

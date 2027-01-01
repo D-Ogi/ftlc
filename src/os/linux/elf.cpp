@@ -165,6 +165,9 @@ struct SymbolData {
 
 #if defined(FTL_OS_WINDOWS)
 #include "os/windows/pe.h"
+#include "os/windows/coff.h"
+#else
+#include "os/linux/elf_obj.h"
 #endif
 
 #include "os/linux/glibc_bridge.h"
@@ -230,6 +233,17 @@ usize text_start(const LinkImage& img) {
 }
 
 void write_executable(const char* path, LinkImage& img, IR::Module& m) {
+#if defined(FTL_OS_WINDOWS)
+    if (img.coff) {
+        write_coff(path, img, m);
+        return;
+    }
+#else
+    if (img.coff) {
+        write_elf_obj(path, img, m);
+        return;
+    }
+#endif
     const u64 image_base = img.pie ? 0 : fixed_image_base;
     const StartFixups need = start_fixups(img, m);
     [[maybe_unused]] const u16 headers = u16(4 + 3 * glibc_bridge + img.pie + need.relocates() + 2 * need.relro);
@@ -467,7 +481,8 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
                 patch_or(r.at, u32((addr & 0xFFF) >> scale) << 10);
                 break;
             }
-            case RelocKind::CallRel32: {
+            case RelocKind::CallRel32:
+            case RelocKind::FuncRel32: {
                 if (r.func->text_pos < 0 && r.func->undefined) break;
                 if (r.func->text_pos < 0) fatal("internal: call to unemitted function '{}'", r.func->name);
                 patch_i32(r.at, r.func->text_pos - i64(r.at + 4), "text");
@@ -515,6 +530,9 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
                           "link with -no-pie");
                 patch_i32(r.at, i64(image_base + text_off + u64(r.addend)), "text");
                 break;
+            case RelocKind::TlsIndex32:
+            case RelocKind::GotPcRel32:
+            case RelocKind::FuncGotPcRel32: break;
             case RelocKind::TpOff32:
             case RelocKind::Rel32:
             case RelocKind::Abs32: {

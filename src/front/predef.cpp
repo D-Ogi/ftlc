@@ -172,6 +172,101 @@ u32 decode_utf8(const char*& p, const char* end) {
 
 namespace {
 
+#if defined(FTL_ABI_WIN64)
+static const char gnu_type_macros[] = R"(__CHAR16_TYPE__ short unsigned int
+__CHAR32_TYPE__ unsigned int
+__INT16_MAX__ 0x7fff
+__INT16_TYPE__ short int
+__INT32_MAX__ 0x7fffffff
+__INT32_TYPE__ int
+__INT64_MAX__ 0x7fffffffffffffffLL
+__INT64_TYPE__ long long int
+__INT8_MAX__ 0x7f
+__INT8_TYPE__ signed char
+__INTMAX_MAX__ 0x7fffffffffffffffLL
+__INTMAX_TYPE__ long long int
+__INTMAX_WIDTH__ 64
+__INTPTR_MAX__ 0x7fffffffffffffffLL
+__INTPTR_TYPE__ long long int
+__INTPTR_WIDTH__ 64
+__INT_FAST16_MAX__ 0x7fff
+__INT_FAST16_TYPE__ short int
+__INT_FAST16_WIDTH__ 16
+__INT_FAST32_MAX__ 0x7fffffff
+__INT_FAST32_TYPE__ int
+__INT_FAST32_WIDTH__ 32
+__INT_FAST64_MAX__ 0x7fffffffffffffffLL
+__INT_FAST64_TYPE__ long long int
+__INT_FAST64_WIDTH__ 64
+__INT_FAST8_MAX__ 0x7f
+__INT_FAST8_TYPE__ signed char
+__INT_FAST8_WIDTH__ 8
+__INT_LEAST16_MAX__ 0x7fff
+__INT_LEAST16_TYPE__ short int
+__INT_LEAST16_WIDTH__ 16
+__INT_LEAST32_MAX__ 0x7fffffff
+__INT_LEAST32_TYPE__ int
+__INT_LEAST32_WIDTH__ 32
+__INT_LEAST64_MAX__ 0x7fffffffffffffffLL
+__INT_LEAST64_TYPE__ long long int
+__INT_LEAST64_WIDTH__ 64
+__INT_LEAST8_MAX__ 0x7f
+__INT_LEAST8_TYPE__ signed char
+__INT_LEAST8_WIDTH__ 8
+__INT_MAX__ 0x7fffffff
+__INT_WIDTH__ 32
+__LONG_LONG_MAX__ 0x7fffffffffffffffLL
+__LONG_LONG_WIDTH__ 64
+__LONG_MAX__ 0x7fffffffL
+__LONG_WIDTH__ 32
+__PTRDIFF_MAX__ 0x7fffffffffffffffLL
+__PTRDIFF_TYPE__ long long int
+__PTRDIFF_WIDTH__ 64
+__SCHAR_MAX__ 0x7f
+__SCHAR_WIDTH__ 8
+__SHRT_MAX__ 0x7fff
+__SHRT_WIDTH__ 16
+__SIZEOF_LONG_DOUBLE__ 8
+__SIZEOF_PTRDIFF_T__ 8
+__SIZEOF_WCHAR_T__ 2
+__SIZEOF_WINT_T__ 2
+__SIZE_MAX__ 0xffffffffffffffffULL
+__SIZE_TYPE__ long long unsigned int
+__SIZE_WIDTH__ 64
+__UINT16_MAX__ 0xffff
+__UINT16_TYPE__ short unsigned int
+__UINT32_MAX__ 0xffffffffU
+__UINT32_TYPE__ unsigned int
+__UINT64_MAX__ 0xffffffffffffffffULL
+__UINT64_TYPE__ long long unsigned int
+__UINT8_MAX__ 0xff
+__UINT8_TYPE__ unsigned char
+__UINTMAX_MAX__ 0xffffffffffffffffULL
+__UINTMAX_TYPE__ long long unsigned int
+__UINTPTR_MAX__ 0xffffffffffffffffULL
+__UINTPTR_TYPE__ long long unsigned int
+__UINT_FAST16_MAX__ 0xffff
+__UINT_FAST16_TYPE__ short unsigned int
+__UINT_FAST32_MAX__ 0xffffffffU
+__UINT_FAST32_TYPE__ unsigned int
+__UINT_FAST64_MAX__ 0xffffffffffffffffULL
+__UINT_FAST64_TYPE__ long long unsigned int
+__UINT_FAST8_MAX__ 0xff
+__UINT_FAST8_TYPE__ unsigned char
+__UINT_LEAST16_MAX__ 0xffff
+__UINT_LEAST16_TYPE__ short unsigned int
+__UINT_LEAST32_MAX__ 0xffffffffU
+__UINT_LEAST32_TYPE__ unsigned int
+__UINT_LEAST64_MAX__ 0xffffffffffffffffULL
+__UINT_LEAST64_TYPE__ long long unsigned int
+__UINT_LEAST8_MAX__ 0xff
+__UINT_LEAST8_TYPE__ unsigned char
+__WCHAR_WIDTH__ 16
+__WINT_MAX__ 0xffffU
+__WINT_MIN__ 0U
+__WINT_TYPE__ short unsigned int
+__WINT_WIDTH__ 16)";
+#else
 static const char gnu_type_macros[] = R"(__CHAR16_TYPE__ short unsigned int
 __CHAR32_TYPE__ unsigned int
 __INT16_MAX__ 0x7fff
@@ -265,6 +360,7 @@ __WINT_MAX__ 0xffffffffU
 __WINT_MIN__ 0U
 __WINT_TYPE__ unsigned int
 __WINT_WIDTH__ 32)";
+#endif
 static const char gnu_float_macros[] = R"(__FLT_RADIX__ 2
 __FLT_EVAL_METHOD__ 0
 __FLT_EVAL_METHOD_TS_18661_3__ 0
@@ -382,6 +478,21 @@ __USER_LABEL_PREFIX__
 __REGISTER_PREFIX__
 )";
 #if defined(FTL_ARCH_X64)
+#if defined(FTL_ABI_WIN64)
+static const char arch_macros[] = R"(__WCHAR_MAX__ 0xffff
+__SIZEOF_FLOAT128__ 16
+__WCHAR_MIN__ 0
+__WCHAR_TYPE__ unsigned short
+__WCHAR_UNSIGNED__ 1
+__BIGGEST_ALIGNMENT__ 16
+__amd64__ 1
+__amd64 1
+__x86_64 1
+__SEG_FS 1
+__SEG_GS 1
+__GCC_ASM_FLAG_OUTPUTS__ 1
+)";
+#else
 static const char arch_macros[] = R"(__WCHAR_MAX__ 0x7fffffff
 __SIZEOF_FLOAT128__ 16
 __WCHAR_MIN__ (-__WCHAR_MAX__ - 1)
@@ -394,6 +505,7 @@ __SEG_FS 1
 __SEG_GS 1
 __GCC_ASM_FLAG_OUTPUTS__ 1
 )";
+#endif
 static const char arch_int_macro[] = "__x86_64__";
 #elif defined(FTL_ARCH_A64)
 static const char arch_macros[] =
@@ -442,9 +554,11 @@ static const char arch_int_macro[] = "__wasm64__";
 static const char arch_int_macro[] = "__wasm32__";
 #endif
 #endif
+#if !defined(FTL_ABI_WIN64)
 static_assert(arch_info.char_signed == (arch_info.arch != Arch::A64 || target_os_macos)
                   && arch_info.wchar_signed == arch_info.char_signed,
               "arch_macros: __CHAR_UNSIGNED__ / __WCHAR_TYPE__ follow ArchInfo");
+#endif
 #if defined(FTL_OS_LINUX)
 static const char os_macros[] = R"(__linux 1
 __gnu_linux__ 1
@@ -454,10 +568,27 @@ __ELF__ 1
 )";
 static const char os_int_macro[] = "__linux__";
 #elif defined(FTL_OS_WINDOWS)
+#if defined(FTL_ABI_WIN64)
+static const char os_macros[] = R"(_WIN32 1
+_WIN64 1
+_M_X64 100
+_M_AMD64 100
+_MSC_VER 1944
+_MSC_FULL_VER 194435207
+_MSC_BUILD 0
+_MSC_EXTENSIONS 1
+_INTEGRAL_MAX_BITS 64
+_NATIVE_WCHAR_T_DEFINED 1
+_WCHAR_T_DEFINED 1
+_MSVC_LANG 202002L
+__ftl_host_os__ 1
+)";
+#else
 static const char os_macros[] = R"(__unix__ 1
 __unix 1
 __ftl_host_os__ 1
 )";
+#endif
 static const char os_int_macro[] = "__ftl_windows__";
 #elif defined(FTL_OS_WASI)
 static const char os_macros[] = R"(__wasi 1

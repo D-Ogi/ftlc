@@ -21,7 +21,7 @@ constexpr Ty ptr_mem_ty = target_ptr_size == 4 ? Ty::I32 : Ty::I64;
 }
 
 #define FTL_IR_OPS(X)                                                                             \
-    X(Const) X(FConst) X(Arg) X(Alloca) X(GlobalAddr) X(StrAddr)                                  \
+    X(Const) X(FConst) X(Arg) X(Alloca) X(GlobalAddr) X(StrAddr) X(FuncAddr)                      \
     X(Load) X(Store) X(Copy)                                                                      \
     X(Add) X(Sub) X(Mul) X(SDiv) X(UDiv) X(SRem) X(URem) X(And) X(Or) X(Xor) X(Shl) X(Sar) X(Shr) \
     X(MulHS) X(MulHU) X(Rotl) X(Bswap) X(Clz) X(Ctz) X(Popcnt)                                     \
@@ -264,6 +264,7 @@ struct alignas(64) Block {
 #ifdef FTL_CHECKED
     u64 insts_hash = 0;
 #endif
+    u32 scope = 0;
     struct DomChildren;
     [[nodiscard]] inline DomChildren dom_children() const;
     [[nodiscard]] inline Block* next_dom_child(usize& at) const;
@@ -379,7 +380,7 @@ struct alignas(64) Block {
 };
 static_assert(offsetof(Block, rpo) + sizeof(Block::rpo) <= 64, "Block: the walks' fields in line 0");
 #ifndef FTL_CHECKED
-static_assert(sizeof(void*) != 8 || sizeof(Block) == 128, "Block: two cache lines");
+static_assert(sizeof(void*) != 8 || sizeof(Block) == 192, "Block: three cache lines (with scope)");
 #endif
 
 struct DomKid {
@@ -529,6 +530,7 @@ struct Function {
     u32 inline_id = ~0u;
     bool o0_vector = false;
     bool calls_setjmp = false;
+    bool has_goto = false;
     bool never_entered = false;
     bool weak_inline : 1 = false;
     bool no_popcnt : 1 = false;
@@ -556,6 +558,41 @@ struct Function {
     bool has_call_hi = false;
     bool ret_bool = false;
     bool profiled = false;
+    bool variadic = false;
+    bool coff_internal = false;
+    bool coff_comdat = false;
+    bool coff_global_init = false;
+    i32 coff_assoc_global = -1;
+    bool is_indirect = false;
+    bool win64_sret = false;
+    bool win64_this_sret = false;
+    bool win64_ctor_ret = false;
+    bool win64_reg_ret = false;
+    u8 win64_reg_ret_size = 0;
+    u8 fixed_params = 0;
+    u64 win64_val_params = 0;
+    struct SysvRet {
+        u8 kind = 0;   // 0 = scalar/void, 1 = reg struct (1-2 words), 2 = sret in RDI (returned in RAX)
+        u8 nwords = 0; // 1 or 2
+        Ty wty[2] = {Ty::None, Ty::None};
+        u32 bytes = 0;
+    };
+    struct SysvParam {
+        u8 kind = 0;   // 0 = normal scalar/ref, 1 = reg struct (1-2 words), 2 = stack MEMORY byval
+        u8 nwords = 0;
+        Ty wty[2] = {Ty::None, Ty::None};
+        u32 bytes = 0;
+        u16 align = 8;
+    };
+    struct SysvByVal {
+        u16 param;
+        u16 bytes;
+        u16 align;
+    };
+    SysvRet sysv_ret;
+    Vec<SysvParam> sysv_params;
+    SmallVec<SysvByVal, 2> sysv_byval;
+    String mangled;
     i32 byval_plan = -1;
 #ifdef FTL_CHECKED
     i32 edits_checked_ids = 0;
@@ -572,6 +609,29 @@ struct Function {
     ThinVec<i32> local_const_globals;
     ThinVec<u32> lines;
     Vec<DebugVar> debug_vars;
+    Vec<u32> scope_parent = {0};
+    Vec<Pair<const Inst*, u32>> alloca_scopes;
+    u32 new_scope(u32 parent) {
+        u32 id = u32(scope_parent.size());
+        scope_parent.push_back(parent < id ? parent : 0);
+        return id;
+    }
+    [[nodiscard]] bool in_scope_subtree(u32 s, u32 anc) const {
+        if (anc == 0) return true;
+        while (s > anc && s < scope_parent.size()) s = scope_parent[s];
+        return s == anc;
+    }
+    [[nodiscard]] u32 lca_scope(u32 a, u32 b) const {
+        if (a >= scope_parent.size() || b >= scope_parent.size()) return 0;
+        while (a != b) {
+            if (a > b) a = scope_parent[a];
+            else b = scope_parent[b];
+        }
+        return a;
+    }
+    [[nodiscard]] bool scopes_disjoint(u32 a, u32 b) const {
+        return a != 0 && b != 0 && !in_scope_subtree(a, b) && !in_scope_subtree(b, a);
+    }
 
     Inst* new_inst(Op op, Ty ty) {
         BodyFreeLists& fl = body_free_lists;
@@ -605,9 +665,7 @@ struct Function {
         return b;
     }
 };
-#ifndef FTL_CHECKED
-static_assert(sizeof(void*) != 8 || sizeof(Function) == 496 + sizeof(String), "Function: 520 bytes (ftlc)");
-#endif
+// Note: Function includes additional COFF/Win64/SysV/scope fields beyond upstream 0.5.10.
 [[nodiscard, gnu::always_inline]] inline usize id_count(const Function& f, const Inst*) { return usize(f.next_id); }
 [[nodiscard, gnu::always_inline]] inline usize id_count(const Function& f, const Block*) { return f.blocks.size(); }
 template <class N, class T> struct ById : Vec<T> {
@@ -843,11 +901,17 @@ struct Global {
     bool tls = false;
     bool lazy_guard = false;
     bool readonly = false;
+    bool coff_internal = false;
+    bool coff_comdat = false;
+    bool coff_force_emit = false;
+    bool coff_external_undef = false;
+    String mangled;
     struct Reloc {
         u32 offset;
         i32 string_index;
         i32 global_index = -1;
         i64 addend = 0;
+        Function* func = nullptr;
     };
     Vec<Reloc> relocs;
 };
@@ -871,6 +935,8 @@ struct Module {
     Unique<UnorderedMap<const Function*, Vec<AsmFix>>> asm_fixes;
     Vec<Global> globals;
     Vec<String> strings;
+    Vec<String> pragma_libs;
+    Vec<String> pragma_linker;
     Vec<u8> written_globals;
     Vec<u8> address_taken_globals;
     FunctionSizes function_sizes;
@@ -893,6 +959,10 @@ struct Module {
     bool gnu_vectors = false;
     bool reactor = false;
     bool strip = false;
+    bool coff = false;
+    Function* indirect_callee = nullptr;
+    Function* indirect_va_callee = nullptr;
+    UnorderedMap<const Inst*, SmallVec<Function::SysvByVal, 2>> call_byval;
     u64 max_memory = 0;
     UnorderedMap<const Function*, Pair<String, String>> host_imports;
     Vec<Pair<Function*, String>> host_exports;

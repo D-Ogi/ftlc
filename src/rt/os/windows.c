@@ -45,9 +45,64 @@ static struct { void* h; unsigned long file[2], off, end; int exclusive; } __ftl
 static struct __ftl_win_fd* __ftl_win_of(long fd) {
   return (unsigned long)fd < __FTL_FDS && __ftl_win_fds[fd].kind ? &__ftl_win_fds[fd] : 0;
 }
+static void* __ftl_dyn_sym(const char* dll, const char* fn) {
+  void* m = __k32_GetModuleHandleA(dll);
+  return m ? __k32_GetProcAddress(m, fn) : 0;
+}
+static int __ftl_win_GetConsoleMode(void* h, unsigned* m) {
+  int (*f)(void*, unsigned*) = (int (*)(void*, unsigned*))__ftl_dyn_sym("kernel32.dll", "GetConsoleMode");
+  return f ? f(h, m) : 0;
+}
+static int __ftl_win_SetConsoleMode(void* h, unsigned m) {
+  int (*f)(void*, unsigned) = (int (*)(void*, unsigned))__ftl_dyn_sym("kernel32.dll", "SetConsoleMode");
+  return f ? f(h, m) : 0;
+}
+static int __ftl_win_ReadConsoleW(void* h, void* b, unsigned n, unsigned* got, void* ctl) {
+  int (*f)(void*, void*, unsigned, unsigned*, void*) = (int (*)(void*, void*, unsigned, unsigned*, void*))__ftl_dyn_sym("kernel32.dll", "ReadConsoleW");
+  return f ? f(h, b, n, got, ctl) : 0;
+}
+static unsigned __ftl_win_GetConsoleOutputCP(void) {
+  unsigned (*f)(void) = (unsigned (*)(void))__ftl_dyn_sym("kernel32.dll", "GetConsoleOutputCP");
+  return f ? f() : 0;
+}
+static int __ftl_win_SetConsoleOutputCP(unsigned cp) {
+  int (*f)(unsigned) = (int (*)(unsigned))__ftl_dyn_sym("kernel32.dll", "SetConsoleOutputCP");
+  return f ? f(cp) : 0;
+}
+static int __ftl_win_GetConsoleScreenBufferInfo(void* h, void* info) {
+  int (*f)(void*, void*) = (int (*)(void*, void*))__ftl_dyn_sym("kernel32.dll", "GetConsoleScreenBufferInfo");
+  return f ? f(h, info) : 0;
+}
+static int __ftl_win_SetConsoleCtrlHandler(long fn, int add) {
+  int (*f)(long, int) = (int (*)(long, int))__ftl_dyn_sym("kernel32.dll", "SetConsoleCtrlHandler");
+  return f ? f(fn, add) : 0;
+}
+static int __ftl_win_RtlGetVersion(void* v) {
+  int (*f)(void*) = (int (*)(void*))__ftl_dyn_sym("ntdll.dll", "RtlGetVersion");
+  return f ? f(v) : -1;
+}
+static _Bool __ftl_win_RandomBytes(void* b, unsigned n) {
+  int (*bf)(void*, unsigned char*, unsigned, unsigned) =
+      (int (*)(void*, unsigned char*, unsigned, unsigned))__ftl_dyn_sym("bcrypt.dll", "BCryptGenRandom");
+  if (bf) return bf(0, (unsigned char*)b, n, 2) == 0;
+  _Bool (*rf)(void*, unsigned) = (_Bool (*)(void*, unsigned))__ftl_dyn_sym("advapi32.dll", "SystemFunction036");
+  if (rf) return rf(b, n);
+  long c = 0;
+  __k32_QueryPerformanceCounter(&c);
+  unsigned long long s = (unsigned long long)c ^ ((unsigned long long)(long long)b * 0x9e3779b97f4a7c15ULL);
+  unsigned char* p = (unsigned char*)b;
+  for (unsigned i = 0; i < n; i++) {
+    s += 0x9e3779b97f4a7c15ULL;
+    unsigned long long z = s;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    p[i] = (unsigned char)((z ^ (z >> 31)) >> 24);
+  }
+  return 1;
+}
 static int __ftl_win_kind(void* h) {
   unsigned m, t = __k32_GetFileType(h) & 0xff;
-  return t == 1 ? __FTL_FILE : t == 3 ? __FTL_PIPE : __k32_GetConsoleMode(h, &m) ? __FTL_CONSOLE : __FTL_NUL;
+  return t == 1 ? __FTL_FILE : t == 3 ? __FTL_PIPE : __ftl_win_GetConsoleMode(h, &m) ? __FTL_CONSOLE : __FTL_NUL;
 }
 static long __ftl_win_new_fd(void* h, int kind, int flags, long from) {
   __ftl_spin_lock(&__ftl_win_fd_lock);
@@ -164,7 +219,7 @@ long __FTL_NR_openat(long d, long path, long flags, long mode, long, long) {
     unsigned n = __ftl_win_wlen(w);
     if (!__ftl_win_is_dir(w)) return -20;
     if (n > __FTL_WPATH - 40) return -36;
-    __adv_SystemFunction036(&id, 8);
+    __ftl_win_RandomBytes(&id, 8);
     w[n++] = '\\';
     for (const char* s = ".ftl-tmp-"; *s; s++) w[n++] = (__ftl_u16)*s;
     for (int k = 0; k < 16; k++) w[n++] = "0123456789abcdef"[id >> (4 * k) & 15];
@@ -214,7 +269,7 @@ static long __ftl_win_read_console(void* h, char* p, long n) {
   if (__ftl_win_line_at == __ftl_win_line_len) {
     __ftl_u16 w[1024];
     unsigned got = 0, k = 0;
-    if (!__k32_ReadConsoleW(h, w, 1024, &got, 0)) return __ftl_win_fail();
+    if (!__ftl_win_ReadConsoleW(h, w, 1024, &got, 0)) return __ftl_win_fail();
     if (!got && __k32_GetLastError() == 995) return __k32_Sleep(20), __ftl_win_deliver(), -4;
     if (got && w[0] == 26) return 0;
     for (unsigned i = 0; i < got; i++)
@@ -757,8 +812,8 @@ char* realpath(const char* path, char* out) {
 
 static int __ftl_win_input_mode(void* h, unsigned* k, int set) {
   unsigned m;
-  if (!__k32_GetConsoleMode(h, &m)) return 0;
-  if (set) return __ftl_win_keeps_cr = !(k[0] & 0400), __k32_SetConsoleMode(h, (m & ~0x207u) | (k[3] & 1 ? 1 : 0) | (k[3] & 2 ? (k[3] & 8 ? 6 : 2) : 0x200));
+  if (!__ftl_win_GetConsoleMode(h, &m)) return 0;
+  if (set) return __ftl_win_keeps_cr = !(k[0] & 0400), __ftl_win_SetConsoleMode(h, (m & ~0x207u) | (k[3] & 1 ? 1 : 0) | (k[3] & 2 ? (k[3] & 8 ? 6 : 2) : 0x200));
   k[3] = (m & 1 ? 1 : 0) | (m & 2 ? 2 : 0) | (m & 4 ? 8 : 0);
   return 1;
 }
@@ -785,7 +840,7 @@ long __FTL_NR_ioctl(long fd, long req, long arg, long, long, long) {
       return __ftl_win_input_mode(f->h, (unsigned*)arg, 0), 0;
     case 0x5402: case 0x5403: case 0x5404: return __ftl_win_input_mode(f->h, (unsigned*)arg, 1), 0;
     case 0x5413:
-      if (!__k32_GetConsoleScreenBufferInfo(f->h, &s) && !__k32_GetConsoleScreenBufferInfo(__k32_GetStdHandle((unsigned)-11), &s)) return -25;
+      if (!__ftl_win_GetConsoleScreenBufferInfo(f->h, &s) && !__ftl_win_GetConsoleScreenBufferInfo(__k32_GetStdHandle((unsigned)-11), &s)) return -25;
       ((unsigned short*)arg)[0] = (unsigned short)(s.window[3] - s.window[1] + 1), ((unsigned short*)arg)[1] = (unsigned short)(s.window[2] - s.window[0] + 1);
       return ((unsigned*)arg)[1] = 0, 0;
     case 0x540F: return *(int*)arg = (int)__k32_GetCurrentProcessId(), 0;
@@ -800,6 +855,7 @@ static unsigned __ftl_win_prot(long p) { return p & 4 ? (p & 2 ? 0x40u : p & 1 ?
 static struct { unsigned long lo, hi, next, step; } __ftl_win_lazies[__FTL_LAZY];
 static int __ftl_win_lazy_lock;
 static int __ftl_win_shares;
+static unsigned __ftl_win_main_id;
 static int __ftl_win_commit(unsigned long a) {
   for (int i = 0; i < __ftl_win_lazy && i < __FTL_LAZY; i++) {
     if (a < __ftl_win_lazies[i].lo || a >= __ftl_win_lazies[i].hi) continue;
@@ -922,7 +978,7 @@ long __FTL_NR_mmap(long a, long n, long prot, long flags, long fd, long off) {
   if (n <= 0 || (off & 4095)) return -22;
   if (!(flags & 0x20)) return __ftl_win_map_file(a, n, prot, flags, fd, off);
   unsigned long size = ((unsigned long)n + 4095) & ~4095UL;
-  int fixed = (flags & 0x100010) != 0, lazy = prot && ((flags & 0x4000) || size >= 1UL << 28);
+  int fixed = (flags & 0x100010) != 0, lazy = __ftl_win_main_id && prot && ((flags & 0x4000) || size >= 1UL << 28);
   if (fixed) {
     struct __ftl_win_region r;
     if ((a & 4095) || !__k32_VirtualQuery((void*)a, &r, sizeof r)) return -22;
@@ -988,7 +1044,6 @@ static long __ftl_win_monotonic(void) {
   __k32_QueryPerformanceCounter(&c);
   return c / __ftl_win_ticks * 1000000000 + c % __ftl_win_ticks * 1000000000 / __ftl_win_ticks;
 }
-static unsigned __ftl_win_main_id;
 static long __ftl_win_cpu_time(void* thread, long* user, long* kernel) {
   long t[4] = {0, 0, 0, 0};
   if (thread) __k32_GetThreadTimes(thread, &t[0], &t[1], &t[2], &t[3]);
@@ -1072,7 +1127,7 @@ static void __ftl_win_set_mask(unsigned long m) {
   if (__ftl_win_is_main()) __ftl_win_main_mask = __ftl_win_mask;
 }
 static void __ftl_win_console_back(void) {
-  if (__ftl_win_code_page) __k32_SetConsoleOutputCP(__ftl_win_code_page);
+  if (__ftl_win_code_page) __ftl_win_SetConsoleOutputCP(__ftl_win_code_page);
 }
 static unsigned __ftl_win_sig_code(int sig) {
   return sig == 11 ? 0xC0000005u : sig == 8 ? 0xC0000094u : sig == 4 ? 0xC000001Du : sig == 2 ? 0xC000013Au : 0xC0F70080u + (unsigned)sig;
@@ -1200,7 +1255,7 @@ long __FTL_NR_rt_sigaction(long sig, long act, long old, long, long, long) {
     memcpy(&__ftl_win_actions[sig], (void*)act, sizeof was);
     __ftl_win_actions[sig].flags &= ~0x04000000UL;
     static int console;
-    if ((sig == 1 || sig == 2 || sig == 3 || sig == 15) && !console) console = 1, __k32_SetConsoleCtrlHandler(__ftl_host_entry(2), 1);
+    if ((sig == 1 || sig == 2 || sig == 3 || sig == 15) && !console) console = 1, __ftl_win_SetConsoleCtrlHandler(__ftl_host_entry(2), 1);
   }
   if (old) memcpy((void*)old, &was, sizeof was);
   return 0;
@@ -1590,7 +1645,7 @@ long __FTL_NR_uname(long p, long, long, long, long, long) {
   char* u = (char*)p;
   memset(u, 0, 390);
   memset(&v, 0, sizeof v), v.size = sizeof v;
-  __nt_RtlGetVersion(&v);
+  __ftl_win_RtlGetVersion(&v);
   memcpy(u, "Windows", 8);
   if (__k32_GetComputerNameW(w, &n)) __ftl_win_utf8(w, -1, u + 65, 65);
   snprintf(u + 130, 65, "%u.%u.%u", v.major, v.minor, v.build);
@@ -1600,7 +1655,7 @@ long __FTL_NR_uname(long p, long, long, long, long, long) {
 long __FTL_NR_getrandom(long p, long n, long, long, long, long) {
   __ftl_win_touch(p, (unsigned long)n);
   for (long at = 0; at < n; at += 1L << 30)
-    if (!__adv_SystemFunction036((char*)p + at, (unsigned)(n - at < 1L << 30 ? n - at : 1L << 30))) return -5;
+    if (!__ftl_win_RandomBytes((char*)p + at, (unsigned)(n - at < 1L << 30 ? n - at : 1L << 30))) return -5;
   return n;
 }
 long __FTL_NR_sched_yield(long, long, long, long, long, long) { return __k32_SwitchToThread(), 0; }
@@ -2140,7 +2195,7 @@ long* __ftl_host_init(char* tcb) {
   __ftl_win_sig_event = __k32_CreateEventW(0, 0, 0, 0);
   __k32_SetThreadStackGuarantee(&guarantee);
   __k32_AddVectoredExceptionHandler(1, __ftl_host_entry(0));
-  if ((__ftl_win_code_page = __k32_GetConsoleOutputCP()) == 65001 || !__k32_SetConsoleOutputCP(65001)) __ftl_win_code_page = 0;
+  if ((__ftl_win_code_page = __ftl_win_GetConsoleOutputCP()) == 65001 || !__ftl_win_SetConsoleOutputCP(65001)) __ftl_win_code_page = 0;
   struct __ftl_win_startup si;
   __k32_GetStartupInfoW(&si);
   unsigned char* given = (unsigned char*)si.reserved2;
@@ -2155,7 +2210,7 @@ long* __ftl_host_init(char* tcb) {
     }
     int kind = __ftl_win_kind(h), access = kind == __FTL_PIPE ? (i == 0 ? 0 : i < 3 ? 1 : 2) : 2;
     unsigned mode;
-    if (kind == __FTL_CONSOLE && i && __k32_GetConsoleMode(h, &mode)) __k32_SetConsoleMode(h, mode | 5);
+    if (kind == __FTL_CONSOLE && i && __ftl_win_GetConsoleMode(h, &mode)) __ftl_win_SetConsoleMode(h, mode | 5);
     __ftl_win_fd_end = i + 1;
     __ftl_win_fds[i] = (struct __ftl_win_fd){h, kind, access | (i < count && (given[4 + i] & 0x20) ? 02000 : 0), 0, 0};
   }

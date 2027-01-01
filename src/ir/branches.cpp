@@ -279,10 +279,12 @@ bool duplicate_small_joins(Function& f) {
             usize at = pred_index(j, p);
             for (Inst* phi : j->phis()) copy[phi->id] = phi->ops[at];
             p->take_last();
+            if (!f.in_scope_subtree(p->scope, j->scope)) p->scope = f.lca_scope(p->scope, j->scope);
             clone_into(p, j);
             p->succs = j->succs;
             if (c) {
                 Block* cc = f.new_block();
+                cc->scope = c->scope;
                 cc->cold = c->cold, cc->hint_cold = c->hint_cold, cc->in_handler = c->in_handler;
                 if (j->count) cc->count = to_count(f64(c->count) * min(f64(p->count) / f64(j->count), 1.0));
                 clone_into(cc, c);
@@ -792,6 +794,7 @@ void split_branch_conjunctions(Function& f, const Vec<u32>& uses) {
         if (is_and && !is_boolean(c1)) continue;
         Block* shared = b->succs[is_and ? 1 : 0];
         Block* b2 = f.new_block();
+        b2->scope = b->scope;
         b2->loop_depth = b->loop_depth;
         Vec<Inst*> keep;
         for (Inst* i : b->insts)

@@ -112,6 +112,7 @@ class Asm {
     usize unparked_end = SIZE_MAX;
     i32 anded_imm = 0;
     Reg stored_reg = NoReg, xstored_reg = NoReg, anded = NoReg;
+    u8 xstored_bytes = 0;
 
     usize pos() {
         forget_last();

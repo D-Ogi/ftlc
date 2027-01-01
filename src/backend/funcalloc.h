@@ -23,9 +23,9 @@ struct PMove {
 inline void place_call_hi_insts(Function& f) {
     if (!f.has_call_hi) return;
     for (Block* b : f.blocks)
-        for (usize k = 1; k < b->insts.size(); ++k) {
+        for (usize k = 0; k < b->insts.size(); ++k) {
             Inst* h = b->insts[k];
-            if (h->op != Op::CallHi || b->insts[k - 1] == h->ops[0]) continue;
+            if (h->op != Op::CallHi || (k > 0 && b->insts[k - 1] == h->ops[0])) continue;
             usize c = k;
             while (c-- > 0 && b->insts[c] != h->ops[0]) {}
             if (c >= k) fatal("internal: a call's second result outside the call's block in {}", f.name);
@@ -229,6 +229,7 @@ class FuncAlloc {
                     iv.set_from(at);
                     iv.weight += i->op == Op::Const || i->op == Op::FConst ? w * 0.25f : w;
                     iv.allowed = t().allowed_regs(i->ty, cls);
+                    iv.wide_vec = (i->ty == Ty::V256 || i->ty == Ty::V512);
                     t().def_hints(i, iv, b, k);
                 }
                 t().operand_hints(i);
@@ -382,6 +383,7 @@ class FuncAlloc {
         child.ranges = cut;
         child.weight = w;
         child.allowed = intervals_[v].allowed;
+        child.wide_vec = intervals_[v].wide_vec;
         child.parent = i32(v);
         child.hints[0] = i32(v);
         child.carries_uses = child.dormant = dormant;
@@ -1018,12 +1020,14 @@ class FuncAlloc {
     struct CallSave {
         Inst* konst;
         i32 slot;
+        i32 save_id;
         i8 reg;
         bool no_reload = false;
         bool dom_saved = false;
+        u8 bytes = 0;
     };
     Vec<Vec<CallSave>> call_saves_;
-    Vec<u32> save_stamp_;
+    Vec<u64> save_stamp_;
     i32 first_save_slot_ = 0;
     u32 block_stamp_ = 0;
 
@@ -1170,9 +1174,10 @@ class FuncAlloc {
                 return ok;
             };
             i32 chosen = -1;
+            bool wide_vec = (ty_of[c.v] == Ty::V256 || ty_of[c.v] == Ty::V512);
             for (i8 r :
                  rf_->order[t().is_xmm_ty(ty_of[c.v]) ? RegisterFile::Float : RegisterFile::Int])
-                if (chosen < 0 && (rf_->preserved(r) ? kept_whole(c.v, r) : !(lost >> r & 1)) && fits(r)) chosen = r;
+                if (chosen < 0 && (rf_->preserved(r) ? (kept_whole(c.v, r) && (!wide_vec || !lost)) : !(lost >> r & 1)) && fits(r)) chosen = r;
             if (chosen < 0) continue;
             promoted_ |= RegMask{1} << chosen;
             for (usize l = 0; l < headers.size(); ++l)
@@ -1386,8 +1391,9 @@ class FuncAlloc {
                     if (chosen >= 0 || (fixed_blocked >> r & 1) || !reg_free_in(r, lo, hi)) return;
                     chosen = r;
                 };
+                bool wide_vec = (c.ty == Ty::V256 || c.ty == Ty::V512);
                 for (i8 r : rf_->order[vec ? RegisterFile::Float : RegisterFile::Int])
-                    if (rf_->preserved(r) ? kept_whole(c.v, r) : !(lost >> r & 1)) try_reg(r);
+                    if (rf_->preserved(r) ? (kept_whole(c.v, r) && (!wide_vec || !lost)) : !(lost >> r & 1)) try_reg(r);
                 if (chosen < 0) return false;
                 promoted_ |= RegMask{1} << chosen;
                 occupy(chosen, lo, hi);

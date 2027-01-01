@@ -195,7 +195,14 @@ struct Deduction {
     bool decl_fits(usize i, const El& a) {
         if (!a.decl || !decl_of || given_bit(given, i) || i >= decl_of->params.size()) return true;
         Type* dt = ps.nttp_declared_int(decl_of, &decl_of->params[i]);
-        return !dt || Parser::same_type(dt, uq(a.decl));
+        if (!dt || Parser::same_type(dt, uq(a.decl))) return true;
+#if defined(FTL_ABI_WIN64)
+        Type* ad = uq(a.decl);
+        if ((dt == ullong_type && ad == ulong_type) || (dt == ulong_type && ad == ullong_type)
+            || (dt == llong_type && ad == long_type) || (dt == long_type && ad == llong_type))
+            return true;
+#endif
+        return false;
     }
     bool value(const Type* p, El a) {
         TArg v = a.v ? *a.v : elem_targ(a.t);

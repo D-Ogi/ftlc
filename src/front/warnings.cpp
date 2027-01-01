@@ -2788,6 +2788,9 @@ void Parser::check_format(const Vec<Expr*>& args, usize fmt, usize first, bool s
         if (!t || !t->is_integer() || t->bitw || scoped_enum(t)) return NotInteger;
         if (t->cv) t = t->unq;
         if (t->kind == TypeKind::Long || t->kind == TypeKind::ULong) return t->alt == 2 ? RankLongLong : RankLong;
+#if defined(FTL_ABI_WIN64)
+        if ((t->kind == TypeKind::Int || t->kind == TypeKind::UInt) && t->alt == 3) return RankLong;
+#endif
         return RankInt;
     };
     auto pointee = [&](const Type* t) -> const Type* {
@@ -2948,7 +2951,11 @@ void Parser::check_format(const Vec<Expr*>& args, usize fmt, usize first, bool s
                                                   "unsigned long", "unsigned long long", "?",
                                                   "uintmax_t", "size_t", "ptrdiff_t"};
         if (len == LenBigL && std::strchr("diouxX", conv)) len = LenLL;
+#if defined(FTL_ABI_WIN64)
+        int want_rank = len == LenL ? RankLong : (len == LenLL || len >= LenJ) ? RankLongLong : RankInt;
+#else
         int want_rank = len == LenL || len >= LenJ ? RankLong : len == LenLL ? RankLongLong : RankInt;
+#endif
         if (std::strchr("diouxXnbB", conv) && len != LenBigL) {
             bool sgn = conv == 'd' || conv == 'i' || conv == 'n';
             for (char flag : {'+', ' '})

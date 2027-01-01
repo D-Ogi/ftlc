@@ -56,7 +56,7 @@ struct LibraryLoad {
 };
 bool load_library_image(
     const void* data, usize size, bool cxx, bool strict, const Vec<StringView>& headers, bool all_sections,
-    LexResult& lx, LibraryLoad& load, bool trusted = false
+    LexResult& lx, LibraryLoad& load, bool trusted = false, bool no_stdincxx = false
 );
 bool library_image_may_name(const void* data, usize size, StringView name);
 bool library_image_current(const void* data, usize size);

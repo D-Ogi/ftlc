@@ -48,6 +48,7 @@ struct LiveIntervalFields {
     bool carries_uses : 1 = false;
     bool dormant : 1 = false;
     bool saved : 1 = false;
+    bool wide_vec : 1 = false;
     bool frameless : 1 = false;
     f32 weight = 0;
     f32 copy_weight = 0;
@@ -160,6 +161,7 @@ struct RegAllocConfig {
     const Vec<i8>& order;
     RegMask order_mask;
     RegMask clobber_mask;
+    RegMask wide_clobber_mask;
     RegMask vector = 0;
     bool own_slots = false;
     const Vec<i32>* clobbers = nullptr;
@@ -176,7 +178,8 @@ struct RegAllocConfig {
     [[nodiscard]] bool is_vector(i32 r) const { return vector >> r & 1; }
 
     explicit RegAllocConfig(const RegisterFile& rf)
-        : order(rf.all), order_mask(rf.all_mask), clobber_mask(rf.caller_saved & rf.all_mask), vector(rf.vector) {}
+        : order(rf.all), order_mask(rf.all_mask), clobber_mask(rf.caller_saved & rf.all_mask),
+          wide_clobber_mask((rf.caller_saved | rf.vector) & rf.all_mask), vector(rf.vector) {}
 };
 
 void join_groups(Vec<LiveInterval>& ivs, i32 a, i32 b);

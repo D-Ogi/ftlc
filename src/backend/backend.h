@@ -18,6 +18,10 @@ struct CodegenOptions {
     bool frame_pointer = false;
     bool cxx = true;
     bool symbols = false;
+    bool coff = false;
+    u8 elf_osabi = 0;
+    bool elf_use_ctors = false;
+    bool elf_vis_hidden = false;
     int stack_protector = 0;
     IR::Function* stack_chk_fail = nullptr;
 };
@@ -95,10 +99,10 @@ struct CallConv {
 };
 
 enum class RelocKind : u8 {
-    CallRel32,   CallRel32Off,  Abs32,       Rel32,        Abs32Code,      FuncAbs32,
-    TableAbs32,  TpOff32,       A64Call26,   A64MovAbs32,  A64MovTpOff32,  A64AdrPage21,
-    A64Lo12,     FuncTable64,   TableRel32,  ImageMark,    ImageOff32,
-    A64TpSub12,  A64Adr21,      A64Literal19,
+    CallRel32,      CallRel32Off,  Abs32,          Rel32,         Abs32Code,  FuncAbs32,  TableAbs32,  TpOff32,
+    TlsIndex32,     FuncRel32,     GotPcRel32,     FuncGotPcRel32,
+    A64Call26,      A64MovAbs32,   A64MovTpOff32,  A64AdrPage21,  A64Lo12,
+    FuncTable64,    TableRel32,    ImageMark,      ImageOff32,    A64TpSub12,  A64Adr21,  A64Literal19,
 };
 enum class ImageMark : u8 { Base, Relr, RelrEnd, Rela, RelaEnd, Relro, RelroEnd };
 struct Reloc {
@@ -138,14 +142,36 @@ struct ImportLibrary {
 inline bool windows_gui = false;
 inline u64 windows_stack_reserve = 8 << 20;
 
+struct CoffFuncChunk {
+    IR::Function* func = nullptr;
+    u32 code_off = 0;
+    u32 entry_off = 0;
+    u32 code_size = 0;
+    u32 align = 16;
+    u32 reloc_begin = 0;
+    u32 reloc_end = 0;
+};
+
+struct CoffJumpTable {
+    u32 chunk_idx = 0;
+    u32 lea_rel_at = 0;
+    Vec<u32> targets;
+};
+
 struct LinkImage {
     u8* code = nullptr;
     usize code_size = 0;
     u32 code_align = 16, entry = 0;
     Vec<Reloc> relocs;
+    Vec<CoffFuncChunk> coff_funcs;
+    Vec<CoffJumpTable> coff_jtables;
     i32 tcb = -1;
     bool debug = false;
     bool symbols = false;
+    bool coff = false;
+    u8 elf_osabi = 0;
+    bool elf_use_ctors = false;
+    bool elf_vis_hidden = false;
     bool cxx = true;
     bool pie = false;
     const char* input = nullptr;
@@ -161,8 +187,10 @@ Vec<Pair<const char*, String>> dwarf_sections(
 );
 
 inline i32 add_tcb_global(IR::Module& m) {
-    if (target_os_unix && !glibc_bridge && none_of(m.funcs, [](const auto* f) { return f->name == "__ftl_clone"; }))
+#if !defined(FTL_ABI_WIN64)
+    if (!m.coff && target_os_unix && !glibc_bridge && none_of(m.funcs, [](const auto* f) { return f->name == "__ftl_clone"; }))
         for (auto& g : m.globals) g.tls = false;
+#endif
     IR::Global tcb;
     tcb.name = "__ftl_tcb";
     tcb.size = 64, tcb.align = 64, tcb.zero = false;

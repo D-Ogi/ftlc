@@ -95,9 +95,11 @@ const UnsupportedFeature* unsupported_name(StringView n) {
         "wcsnlen_s",  "wmemcpy_s",  "wmemmove_s", "swprintf_s", "wprintf_s",  "mbstowcs_s", "wcstombs_s",
         "wcrtomb_s",  "wctomb_s",   "mbsrtowcs_s", "wcsrtombs_s", "set_constraint_handler_s",
         "abort_handler_s", "ignore_handler_s"};
+#if !defined(FTL_ABI_WIN64)
     if (n.ends_with("_s"))
         for (const char* a : annex)
             if (n == a) return &annex_k;
+#endif
     return nullptr;
 }
 

@@ -102,6 +102,80 @@ void Parser::add_elem_cleanup(Expr* calls_of, usize mark, Expr* elem) {
 }
 
 void Parser::push_static_init(Var* g, Expr* c, SrcLoc loc, bool lazy, bool was_referenced) {
+    if (lex_options.coff) {
+    if (g && g->runtime) return;
+    if (g && g->is_inline && !g->internal_linkage && !g->tls) {
+        Func* init_fn = arena().make<Func>();
+        init_fn->name = interner().intern("__ftl_dyninit_" + std::to_string(prog_.funcs.size()));
+        init_fn->ty = func(void_type, {}, false);
+        init_fn->declared_inline = true;
+        init_fn->assoc_var = g;
+        init_fn->loc = loc;
+        init_fn->body = mk_stmt(StmtKind::Block, loc);
+#if !defined(FTL_ABI_WIN64)
+        if (!g->local_fn) {
+            Var* guard = arena().make<Var>();
+            guard->name = interner().intern("__ftl_gv_" + std::to_string(prog_.globals.size()));
+            guard->ty = long_type;
+            guard->global = true;
+            guard->is_inline = true;
+            guard->guarded_var = g;
+            guard->align = 8;
+            prog_.globals.push_back(guard);
+            Expr* gaddr = addr_of(var_ref(guard, loc));
+            Expr* gbyte = deref(cast(gaddr, ptr(char_type)), loc);
+            Expr* acq = call_func(itanium_guard_fn(false), {gaddr}, loc);
+            Expr* rel = call_func(itanium_guard_fn(true), {gaddr}, loc);
+            Stmt* inner = block_of({expr_stmt(c, loc), expr_stmt(rel, loc)}, loc);
+            Stmt* if_acq = mk_stmt(StmtKind::If, loc);
+            if_acq->expr = acq;
+            if_acq->body = inner;
+            Stmt* if_zero = mk_stmt(StmtKind::If, loc);
+            if_zero->expr = bin(ExprKind::Eq, int_type, cast(gbyte, int_type), int_lit(0, int_type, loc));
+            if_zero->body = if_acq;
+            init_fn->body->list().push_back(if_zero);
+        } else {
+            init_fn->body->list().push_back(expr_stmt(c, loc));
+        }
+#else
+        init_fn->body->list().push_back(expr_stmt(c, loc));
+#endif
+        UnorderedSet<Var*> moved;
+        auto add_local = [&](Var* v) {
+            for (Var* x = v; x; x = x->alias) {
+                if (!x->global && moved.insert(x).second) init_fn->locals.push_back(x);
+                if (x->at_ptr && !x->at_ptr->global && moved.insert(x->at_ptr).second)
+                    init_fn->locals.push_back(x->at_ptr);
+            }
+        };
+        auto walk_stmt = [&](auto& ws, auto& we, const Stmt* s) -> void {
+            if (!s) return;
+            if (s->kind == StmtKind::Decl && s->var) add_local(s->var);
+            we(we, ws, s->expr);
+            ws(ws, we, s->init);
+            ws(ws, we, s->body);
+            ws(ws, we, s->else_stmt());
+            we(we, ws, s->step_expr());
+            for (const Stmt* ch : s->clist()) ws(ws, we, ch);
+        };
+        auto walk_expr = [&](auto& we, auto& ws, const Expr* e) -> void {
+            if (!e) return;
+            if (e->kind == ExprKind::Var && e->var) add_local(e->var);
+            we(we, ws, e->a);
+            we(we, ws, e->b);
+            we(we, ws, e->third());
+            if (e->kind == ExprKind::StmtExpr) ws(ws, we, e->stmt);
+            for (const Expr* a : e->cargs()) we(we, ws, a);
+        };
+        walk_expr(walk_expr, walk_stmt, c);
+        if (global_init_ && !moved.empty()) {
+            std::erase_if(global_init_->locals, [&](Var* v) { return moved.contains(v); });
+        }
+        prog_.funcs.push_back(init_fn);
+        g->referenced = was_referenced;
+        return;
+    }
+    }
     global_init_->body->list().push_back(expr_stmt(c, loc));
     if (!lazy) return;
     lazy_statics_.push_back({global_init_, global_init_->body->list().size() - 1, g});
@@ -514,13 +588,16 @@ int Parser::qual_chain_slow(usize k, usize* end, int ns) const {
         u32 s = peek(k).sym;
         const Entry* own_std = s == S_std && ns > 0 ? lookup_in(u32(ns), s) : nullptr;
         if (s == S_std && !(own_std && own_std->kind == EntryKind::Namespace)) {
-            if (ns < 0) ns = -2;
+            if (ns <= 0) ns = -2;
             k += 2;
             continue;
         }
-        const Entry* e = ns >= 0 ? lookup_in(u32(ns), s) : lookup(s);
+        const Entry* e = ns == -2 ? lookup_in(0, s, false, nullptr, true)
+                       : ns >= 0 ? lookup_in(u32(ns), s)
+                                 : lookup(s);
+        if (ns == -2 && !e) e = lookup(s);
         if (ns == -2 && e && e->kind == EntryKind::Namespace && nss_.size() > 1)
-            if (const Entry* g = lookup_in(0, s, false); g && g->kind == EntryKind::Namespace) e = g;
+            if (const Entry* g = lookup_in(0, s, false, nullptr, true); g && g->kind == EntryKind::Namespace) e = g;
         if (e && ns < 0
             && (e->kind == EntryKind::Var || e->kind == EntryKind::EnumConst || e->kind == EntryKind::Func
                 || (e->kind == EntryKind::Template && !static_cast<TemplateDef*>(e->p)->is_class))) {
@@ -563,7 +640,7 @@ int Parser::skip_qualifiers(int start) {
 
 bool Parser::std_name_hidden(const Entry* e) const {
     const Entry* u = peek().kind == Tok::Ident ? lookup(peek().sym) : nullptr;
-    return u && u != e && !u->rt;
+    return (!u && e && !e->rt && e->in_std) || (u && u != e && !u->rt);
 }
 
 const Entry* Parser::lookup_q(int q, u32 sym) const {
@@ -572,14 +649,17 @@ const Entry* Parser::lookup_q(int q, u32 sym) const {
         if (sym < table_.size())
             for (usize i = table_[sym].size(); i-- > 0;) {
                 const Entry& u = table_[sym][i];
-                if (!u.rt && u.in_std && u.depth == 0 && !in_runtime()
-                    && ((u.kind == EntryKind::Template && static_cast<const TemplateDef*>(u.p)->is_class
-                         && !static_cast<const TemplateDef*>(u.p)->class_fwd)
-                        || (u.kind == EntryKind::Type
-                            && (!class_head_name(static_cast<const Type*>(u.p), sym)
-                                || (static_cast<const Type*>(u.p)->is_struct()
-                                    && static_cast<const Type*>(u.p)->sd->complete))))
-                    || (u.in_std && !u.rt && u.depth == 0 && u.kind == EntryKind::Type
+                if ((!u.rt && u.in_std && !ns_effective(u.ns) && u.depth == 0 && !in_runtime()
+                     && ((lex_options.no_stdincxx
+                          && (u.kind == EntryKind::Func || u.kind == EntryKind::Var
+                              || (u.kind == EntryKind::Template && !static_cast<const TemplateDef*>(u.p)->is_class)))
+                         || (u.kind == EntryKind::Template && static_cast<const TemplateDef*>(u.p)->is_class
+                             && !static_cast<const TemplateDef*>(u.p)->class_fwd)
+                         || (u.kind == EntryKind::Type
+                             && (!class_head_name(static_cast<const Type*>(u.p), sym)
+                                 || (static_cast<const Type*>(u.p)->is_struct()
+                                     && static_cast<const Type*>(u.p)->sd->complete)))))
+                    || (u.in_std && !ns_effective(u.ns) && !u.rt && u.depth == 0 && u.kind == EntryKind::Type
                         && static_cast<Type*>(u.p)->is_struct() && static_cast<Type*>(u.p)->sd->shadows_lib))
                     return &u;
                 if (u.rt && u.depth == 0 && !ns_effective(u.ns)) {
@@ -587,7 +667,7 @@ const Entry* Parser::lookup_q(int q, u32 sym) const {
                     return &u;
                 }
             }
-        const Entry* e = nss_.size() > 1 ? lookup_in(0, sym, false) : lookup(sym);
+        const Entry* e = nss_.size() > 1 ? lookup_in(0, sym, false, nullptr, true) : lookup(sym);
         if (e && e->depth == 0 && !e->rt && !e->in_std && !in_runtime()) {
             if (e->kind == EntryKind::Func)
                 for (const Func* f = static_cast<const Func*>(e->p); f; f = f->next_overload)
@@ -619,16 +699,23 @@ bool Parser::using_visible(usize at) const {
     return at <= pos_ || in_runtime();
 }
 
-const Entry* Parser::lookup_in(u32 ns, u32 sym, bool via_using, NsSeen* seen) const {
-    return class_before_colons(sym, lookup_in_ns(ns, sym, via_using, seen));
+const Entry* Parser::lookup_in(u32 ns, u32 sym, bool via_using, NsSeen* seen, bool std_only) const {
+    return class_before_colons(sym, lookup_in_ns(ns, sym, via_using, seen, std_only));
 }
-const Entry* Parser::lookup_in_ns(u32 ns, u32 sym, bool via_using, NsSeen* seen) const {
+const Entry* Parser::lookup_in_ns(u32 ns, u32 sym, bool via_using, NsSeen* seen, bool std_only) const {
     need_decl(sym);
     if (sym >= table_.size()) return nullptr;
     const auto& st = table_[sym];
     const Entry *unnamed = nullptr, *unread = nullptr;
     for (usize i = st.size(); i-- > 0;) {
         if (st[i].depth != 0 || type_lookup_hides(st[i])) continue;
+        if (ns == 0) {
+            if (std_only) {
+                if (!st[i].rt && !st[i].in_std) continue;
+            } else if (!st[i].rt && st[i].in_std && !in_user_std_ && !in_runtime()) {
+                continue;
+            }
+        }
         if (view_filter_ && st[i].kind == EntryKind::Type && !st[i].rt && view_hides(st[i].p)) [[unlikely]]
             continue;
         if (st[i].member
@@ -663,7 +750,9 @@ const Entry* Parser::lookup_in_ns(u32 ns, u32 sym, bool via_using, NsSeen* seen)
     if (via_using && ns && nss_[ns].using_std_pos
         && (nss_[ns].using_std_pos == SIZE_MAX || using_visible(nss_[ns].using_std_pos)))
         for (usize i = st.size(); i-- > 0;)
-            if (st[i].rt && st[i].depth == 0 && st[i].ns == 0) return &st[i];
+            if (st[i].depth == 0
+                && ((st[i].rt && st[i].ns == 0) || (!st[i].rt && st[i].in_std && !ns_effective(st[i].ns))))
+                return &st[i];
     static const u32 sym_pmr = interner().intern("pmr");
     if (ns && !nss_[ns].parent && nss_[ns].sym == sym_pmr && !interner().name(sym).starts_with("__")) {
         String alt = "__ftl_pmr_";
@@ -726,6 +815,7 @@ const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local, const
         if (view_filter_ && !x.rt && anon_ns_hides(x.ns)) [[unlikely]]
             continue;
         if (skip && (&x == skip || fn_name_hidden(sym, x))) continue;
+        if (!x.rt && x.in_std && !std_visible()) continue;
         int r = x.rt && !ns_effective(x.ns) ? lib_rank(sym) : ns_rank(x.ns);
         if (!x.rt && in_runtime() && r >= 0) r += 1 << 20;
         bool over_member = best && best->member && !x.member && !x.rt;
@@ -791,6 +881,10 @@ void Parser::pop_scope() {
     while (!range_usings_.empty() && range_usings_.back().first > depth()) range_usings_.pop_back();
     while (!range_names_.empty() && range_names_.back().depth > depth()) range_names_.pop_back();
     while (!lib_usings_.empty() && lib_usings_.back().first > depth()) lib_usings_.pop_back();
+    if (!block_using_std_.empty() && block_using_std_.back() > depth()) {
+        while (!block_using_std_.empty() && block_using_std_.back() > depth()) block_using_std_.pop_back();
+        forget_all_lookups();
+    }
 }
 
 void Parser::note_overload_decl(u32 sym) {
@@ -1382,7 +1476,7 @@ const Entry* Parser::lookup_ns_memo(const Vec<Entry>& st, u32 sym) const {
     if (visible_usings && user_using_pos_.back() > pos_ && !using_visible(user_using_pos_.back()))
         visible_usings = usings_before(pos_);
     bool rt = in_runtime();
-    u32 flags = 1u | (type_lookup_ ? 2u : 0u) | (rt ? 4u : 0u);
+    u32 flags = 1u | (type_lookup_ ? 2u : 0u) | (rt ? 4u : 0u) | (std_visible() ? 8u : 0u);
     if (sym >= lk_memo_.size()) lk_memo_.resize(max<usize>(sym + 64, lk_memo_.size() * 2));
     LkMemo& m = lk_memo_[sym];
     if (m.ns == cur_ns_ && (m.floor == floor_ || m.floor == UINT32_MAX) && m.flags == flags && m.epoch == lk_epoch_
@@ -1403,6 +1497,7 @@ const Entry* Parser::lookup_ns_memo(const Vec<Entry>& st, u32 sym) const {
 const Entry* Parser::lookup_global_entry(const Vec<Entry>& st) const {
     for (usize i = st.size(); i-- > 0;) {
         if ((st[i].depth != 0 && st[i].depth < floor_) || type_lookup_hides(st[i])) continue;
+        if (st[i].depth == 0 && !st[i].rt && st[i].in_std && !std_visible()) continue;
         if (st[i].depth == 0 && !st[i].rt && in_runtime()) {
             for (usize j = i; j-- > 0;)
                 if (st[j].depth == 0 && st[j].rt) return &st[j];
@@ -1420,7 +1515,7 @@ Type* Parser::qualified_class_before(usize k) const {
     int q = qual_chain(s - pos_, &end);
     if (end < k - pos_ && toks_[pos_ + end].kind == Tok::Ident) {
         usize at = pos_ + end;
-        const Entry* e = q >= 0 ? lookup_in(u32(q), toks_[at].sym) : lookup(toks_[at].sym);
+        const Entry* e = lookup_q(q, toks_[at].sym);
         Type* c = e && e->kind == EntryKind::Type ? static_cast<Type*>(e->p) : nullptr;
         for (; c && c->is_struct() && at + 2 <= k && toks_[at + 1].kind == Tok::ColonColon; at += 2)
             c = c->sd->nested_named(toks_[at + 2].sym);

@@ -14,9 +14,19 @@ template <class A> struct pair<A, __ftl_none> {
 template <class N> inline constexpr long __ftl_node_bytes = (long)sizeof(N) + (alignof(N) > 16 ? 1L << 20 : 0);
 template <class N> N* __ftl_node_make() {
   using V = remove_all_extents_t<decltype(N::kv.second)>;
-  if constexpr (alignof(N) > 16) return (N*)memset(__ftl_alloc_aligned(alignof(N), sizeof(N)), 0, sizeof(N));
-  else if constexpr (is_class_v<V> && !is_trivially_default_constructible_v<V>) return (N*)__ftl_node_alloc(sizeof(N));
-  else return (N*)__ftl_node_take(sizeof(N));
+  if constexpr (alignof(N) > 16) {
+#if defined(_WIN64)
+    void* p = _aligned_malloc(sizeof(N), alignof(N));
+    if (!p) __ftl_out_of_memory();
+    return (N*)memset(p, 0, sizeof(N));
+#else
+    return (N*)memset(__ftl_alloc_aligned(alignof(N), sizeof(N)), 0, sizeof(N));
+#endif
+  } else if constexpr (is_class_v<V> && !is_trivially_default_constructible_v<V>) {
+    return (N*)__ftl_node_alloc(sizeof(N));
+  } else {
+    return (N*)__ftl_node_take(sizeof(N));
+  }
 }
 struct __ftl_node_guard {
   char* p;

@@ -529,6 +529,19 @@ void __ftl_stable_sort_cmp(T* first, T* last, C cmp) {
     __ftl_merge_sort(first, n, cmp, (T*)nullptr);
     return;
   }
+#if defined(_WIN64)
+  T* tmp = alignof(T) > 16 ? static_cast<T*>(::operator new((unsigned long)n * sizeof(T), align_val_t(alignof(T))))
+                           : static_cast<T*>(::operator new((unsigned long)n * sizeof(T)));
+  struct G {
+    T* t;
+    long k;
+    ~G() {
+      for (long i = 0; i < k; i++) t[i].~T();
+      if constexpr (alignof(T) > 16) ::operator delete(t, align_val_t(alignof(T)));
+      else ::operator delete(t);
+    }
+  } g{tmp, 0};
+#else
   T* tmp = (T*)(alignof(T) > 16 ? __ftl_alloc_aligned(alignof(T), n * sizeof(T)) : __ftl_alloc_raw(n * sizeof(T)));
   struct G {
     T* t;
@@ -538,6 +551,7 @@ void __ftl_stable_sort_cmp(T* first, T* last, C cmp) {
       ::free(t);
     }
   } g{tmp, 0};
+#endif
   if constexpr (is_trivially_copyable_v<T>) {
     __ftl_merge_sort(first, n, cmp, tmp);
   } else {

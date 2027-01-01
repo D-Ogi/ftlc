@@ -1161,7 +1161,7 @@ template <class T, unsigned long E> requires(!is_const_v<T>) span<byte, E == (un
   return span<byte, E == (unsigned long)-1 ? E : E * sizeof(T)>((byte*)s.data(), s.size_bytes());
 }
 //@section unordered_map unordered_set functional thread optional string_view
-#ifdef __FTL_STRICT_STD
+#if defined(__FTL_STRICT_STD) || defined(_WIN64)
 template <class T> requires is_same_v<T, string_view> unsigned long __ftl_hash(T s) { return __ftl_hash_bytes(s.__p, s.__n); }
 #else
 template <class T> requires is_same_v<T, string_view> unsigned long __ftl_hash(T s) { return __ftl_hash_str(s.__p, s.__n); }

@@ -45,6 +45,7 @@ struct Macro {
     bool plain = false;
     u32 reused = 0;
     u32 serial = 0;
+    mutable u32 val_id = 0;
     Vec<u32> params;
     Vec<Token> body;
     Vec<u8> info;
@@ -492,6 +493,7 @@ static bool atomic_builtin_name(StringView n) {
     static const char* const names[] = {"__atomic_load", "__atomic_load_n", "__atomic_store", "__atomic_store_n",
         "__atomic_exchange", "__atomic_exchange_n", "__atomic_compare_exchange", "__atomic_compare_exchange_n",
         "__atomic_test_and_set", "__atomic_clear", "__atomic_thread_fence", "__atomic_signal_fence",
+        "__c11_atomic_thread_fence", "__c11_atomic_signal_fence",
         "__atomic_is_lock_free", "__atomic_always_lock_free", "__sync_synchronize", "__sync_lock_test_and_set",
         "__sync_lock_release", "__sync_bool_compare_and_swap", "__sync_val_compare_and_swap"};
     if (std::ranges::contains(names, n)) return true;
@@ -947,6 +949,23 @@ const HeaderInt* find_header_int(StringView name) {
     }
     static constexpr HeaderInt header_ints[] = {{"EOF", -1}, {"SEEK_SET", 0}, {"SEEK_CUR", 1}, {"SEEK_END", 2},
         {"BUFSIZ", 8192}, {"FILENAME_MAX", 4096}, {"PATH_MAX", 4096}, {"NAME_MAX", 255}, {"_IOFBF", 0}, {"_IOLBF", 1},
+#if defined(FTL_ABI_WIN64)
+        {"_IONBF", 2}, {"RAND_MAX", 2147483647}, {"EXIT_SUCCESS", 0}, {"EXIT_FAILURE", 1}, {"CHAR_BIT", 8}, {"WORD_BIT", 32}, {"LONG_BIT", 32},
+        {"SCHAR_MIN", -128}, {"SCHAR_MAX", 127}, {"UCHAR_MAX", 255}, {"SHRT_MIN", -32768}, {"SHRT_MAX", 32767},
+        {"USHRT_MAX", 65535}, {"INT_MIN", -2147483647LL - 1}, {"INT_MAX", 2147483647}, {"UINT_MAX", 0xffffffffLL, 'u'},
+        {"LONG_MIN", -2147483647LL - 1, 'l'}, {"LONG_MAX", 2147483647, 'l'},
+        {"LLONG_MIN", i64(0x8000000000000000ULL), 'x'}, {"LLONG_MAX", 0x7fffffffffffffffLL, 'x'},
+        {"ULONG_MAX", 0xffffffffLL, 'L'}, {"ULLONG_MAX", -1, 'y'}, {"INT8_MIN", -128}, {"INT8_MAX", 127}, {"UINT8_MAX", 255},
+        {"INT16_MIN", -32768}, {"INT16_MAX", 32767}, {"UINT16_MAX", 65535}, {"INT32_MIN", -2147483647LL - 1},
+        {"INT32_MAX", 2147483647}, {"UINT32_MAX", 0xffffffffLL, 'u'},
+        {"INT64_MIN", i64(0x8000000000000000ULL), 'x'}, {"INT64_MAX", 0x7fffffffffffffffLL, 'x'},
+        {"UINT64_MAX", -1, 'y'}, {"SIZE_MAX", -1, 'y'}, {"INTMAX_MAX", 0x7fffffffffffffffLL, 'x'},
+        {"INTMAX_MIN", i64(0x8000000000000000ULL), 'x'}, {"UINTMAX_MAX", -1, 'y'},
+        {"PTRDIFF_MAX", 0x7fffffffffffffffLL, 'x'}, {"PTRDIFF_MIN", i64(0x8000000000000000ULL), 'x'},
+        {"INTPTR_MAX", 0x7fffffffffffffffLL, 'x'}, {"INTPTR_MIN", -0x7fffffffffffffffLL - 1, 'x'},
+        {"FLT_HAS_SUBNORM", 1}, {"DBL_HAS_SUBNORM", 1}, {"LDBL_HAS_SUBNORM", 1}, {"FLT_IS_IEC_60559", 1},
+        {"DBL_IS_IEC_60559", 1}, {"TSS_DTOR_ITERATIONS", 4}, {"UINTPTR_MAX", -1, 'y'}, {"FLT_DIG", 6}, {"DBL_DIG", 15},
+#else
         {"_IONBF", 2}, {"RAND_MAX", 2147483647}, {"EXIT_SUCCESS", 0}, {"EXIT_FAILURE", 1}, {"CHAR_BIT", 8}, {"WORD_BIT", 32}, {"LONG_BIT", 64},
         {"SCHAR_MIN", -128}, {"SCHAR_MAX", 127}, {"UCHAR_MAX", 255}, {"SHRT_MIN", -32768}, {"SHRT_MAX", 32767},
         {"USHRT_MAX", 65535}, {"INT_MIN", -2147483647LL - 1}, {"INT_MAX", 2147483647}, {"UINT_MAX", 0xffffffffLL, 'u'},
@@ -962,6 +981,7 @@ const HeaderInt* find_header_int(StringView name) {
         {"INTPTR_MAX", 0x7fffffffffffffffLL, 'l'}, {"INTPTR_MIN", -0x7fffffffffffffffLL - 1, 'l'},
         {"FLT_HAS_SUBNORM", 1}, {"DBL_HAS_SUBNORM", 1}, {"LDBL_HAS_SUBNORM", 1}, {"FLT_IS_IEC_60559", 1},
         {"DBL_IS_IEC_60559", 1}, {"TSS_DTOR_ITERATIONS", 4}, {"UINTPTR_MAX", -1, 'L'}, {"FLT_DIG", 6}, {"DBL_DIG", 15},
+#endif
         {"LDBL_DIG", 18}, {"FLT_MANT_DIG", 24}, {"DBL_MANT_DIG", 53},
         {"FLT_RADIX", 2}, {"FLT_MAX_EXP", 128}, {"DBL_MAX_EXP", 1024}, {"FLT_MIN_EXP", -125}, {"DBL_MIN_EXP", -1021},
         {"FLT_MAX_10_EXP", 38}, {"DBL_MAX_10_EXP", 308},
@@ -1013,8 +1033,13 @@ const HeaderInt* find_header_int(StringView name) {
         {"CLOCK_PROCESS_CPUTIME_ID", 2}, {"CLOCK_THREAD_CPUTIME_ID", 3}, {"CLOCK_MONOTONIC_RAW", 4},
         {"CLOCK_REALTIME_COARSE", 5}, {"CLOCK_MONOTONIC_COARSE", 6}, {"CLOCK_BOOTTIME", 7}, {"MB_LEN_MAX", 16},
         {"WEOF", 0xffffffffLL, 'u'}, {"BOOL_WIDTH", 1}, {"BOOL_MAX", 1}, {"CHAR_WIDTH", 8}, {"SCHAR_WIDTH", 8}, {"UCHAR_WIDTH", 8},
+#if defined(FTL_ABI_WIN64)
+        {"SHRT_WIDTH", 16}, {"USHRT_WIDTH", 16}, {"INT_WIDTH", 32}, {"UINT_WIDTH", 32}, {"LONG_WIDTH", 32},
+        {"ULONG_WIDTH", 32}, {"LLONG_WIDTH", 64}, {"ULLONG_WIDTH", 64}, {"BITINT_MAXWIDTH", 128}, {"INT8_WIDTH", 8},
+#else
         {"SHRT_WIDTH", 16}, {"USHRT_WIDTH", 16}, {"INT_WIDTH", 32}, {"UINT_WIDTH", 32}, {"LONG_WIDTH", 64},
         {"ULONG_WIDTH", 64}, {"LLONG_WIDTH", 64}, {"ULLONG_WIDTH", 64}, {"BITINT_MAXWIDTH", 128}, {"INT8_WIDTH", 8},
+#endif
         {"INT16_WIDTH", 16}, {"INT32_WIDTH", 32}, {"INT64_WIDTH", 64}, {"UINT8_WIDTH", 8}, {"UINT16_WIDTH", 16},
         {"UINT32_WIDTH", 32}, {"UINT64_WIDTH", 64}, {"SIZE_WIDTH", 64}, {"INTPTR_WIDTH", 64}, {"UINTPTR_WIDTH", 64},
         {"INT_LEAST8_WIDTH", 8}, {"UINT_LEAST8_WIDTH", 8}, {"INT_LEAST16_WIDTH", 16}, {"UINT_LEAST16_WIDTH", 16},
@@ -1028,6 +1053,18 @@ const HeaderInt* find_header_int(StringView name) {
         {"UINTMAX_WIDTH", 64}, {"INT_LEAST8_MIN", -128}, {"INT_LEAST8_MAX", 127}, {"UINT_LEAST8_MAX", 255},
         {"INT_LEAST16_MIN", -32768}, {"INT_LEAST16_MAX", 32767}, {"UINT_LEAST16_MAX", 65535},
         {"INT_LEAST32_MIN", -2147483647LL - 1}, {"INT_LEAST32_MAX", 2147483647},
+#if defined(FTL_ABI_WIN64)
+        {"UINT_LEAST32_MAX", 0xffffffffLL, 'u'}, {"INT_LEAST64_MIN", i64(0x8000000000000000ULL), 'x'},
+        {"INT_LEAST64_MAX", 0x7fffffffffffffffLL, 'x'}, {"UINT_LEAST64_MAX", -1, 'y'}, {"INT_FAST8_MIN", -128},
+        {"INT_FAST8_MAX", 127}, {"UINT_FAST8_MAX", 255},
+        {"INT_FAST16_MIN", i64(0x8000000000000000ULL), 'x'},
+        {"INT_FAST16_MAX", 0x7fffffffffffffffLL, 'x'},
+        {"INT_FAST32_MIN", i64(0x8000000000000000ULL), 'x'},
+        {"INT_FAST32_MAX", 0x7fffffffffffffffLL, 'x'},
+        {"INT_FAST64_MIN", i64(0x8000000000000000ULL), 'x'},
+        {"INT_FAST64_MAX", 0x7fffffffffffffffLL, 'x'}, {"UINT_FAST16_MAX", -1, 'y'}, {"UINT_FAST32_MAX", -1, 'y'},
+        {"UINT_FAST64_MAX", -1, 'y'}, {"SIG_ATOMIC_MIN", -2147483647LL - 1}, {"SIG_ATOMIC_MAX", 2147483647},
+#else
         {"UINT_LEAST32_MAX", 0xffffffffLL, 'u'}, {"INT_LEAST64_MIN", i64(0x8000000000000000ULL), 'l'},
         {"INT_LEAST64_MAX", 0x7fffffffffffffffLL, 'l'}, {"UINT_LEAST64_MAX", -1, 'L'}, {"INT_FAST8_MIN", -128},
         {"INT_FAST8_MAX", 127}, {"UINT_FAST8_MAX", 255},
@@ -1038,6 +1075,7 @@ const HeaderInt* find_header_int(StringView name) {
         {"INT_FAST64_MIN", i64(0x8000000000000000ULL), 'l'},
         {"INT_FAST64_MAX", 0x7fffffffffffffffLL, 'l'}, {"UINT_FAST16_MAX", -1, 'L'}, {"UINT_FAST32_MAX", -1, 'L'},
         {"UINT_FAST64_MAX", -1, 'L'}, {"SIG_ATOMIC_MIN", -2147483647LL - 1}, {"SIG_ATOMIC_MAX", 2147483647},
+#endif
         {"WCHAR_MIN", target_wchar_min, arch_info.wchar_signed ? 'i' : 'u'},
         {"WCHAR_MAX", target_wchar_max, arch_info.wchar_signed ? 'i' : 'u'}, {"WINT_MIN", 0, 'u'},
         {"WINT_MAX", 0xffffffffLL, 'u'}, {"memory_order_relaxed", 0}, {"memory_order_consume", 1},
@@ -1388,6 +1426,11 @@ const HeaderInt* find_header_int(StringView name) {
         || !(name[0] == '_' || (name[0] >= 'A' && name[0] <= 'Z') || name[0] == 'm' || name[0] == 't' || name[0] == 'p'
              || name[0] == 'e' || name[0] == 'l'))
         return nullptr;
+    if (lex_options.short_wchar && name[0] == 'W') {
+        static const HeaderInt swc[] = {{"WCHAR_MIN", 0, 'u'}, {"WCHAR_MAX", 65535, 'u'}};
+        for (const HeaderInt& c : swc)
+            if (name == c.n) return &c;
+    }
     if (x87_long_double && name[0] == 'L' && name.starts_with("LDBL_")) {
         static const HeaderInt ldbl[] = {{"LDBL_MANT_DIG", 64}, {"LDBL_MAX_EXP", 16384}, {"LDBL_MIN_EXP", -16381},
             {"LDBL_MAX_10_EXP", 4932}, {"LDBL_MIN_10_EXP", -4931}, {"LDBL_DECIMAL_DIG", 21}};
@@ -1960,7 +2003,7 @@ struct Preprocessor {
     void give_seq() { --seq_depth; }
     usize i = 0;
     u32 sym_va_args, sym_va_opt, sym_line, sym_file, sym_defined;
-    enum { BCounter, BDate, BTime, BAssert, BHasCAttr, BHasCppAttr, BPragma, BHasAttr, BBaseFile, BIncludeLevel,
+    enum { BCounter, BDate, BTime, BAssert, BHasCAttr, BHasCppAttr, BPragma, BMsPragma, BHasAttr, BBaseFile, BIncludeLevel,
            BHasBuiltin };
     u32 builtin_syms[BHasBuiltin + 1];
     static i64 include_level(u32 at) {
@@ -2064,7 +2107,7 @@ struct Preprocessor {
         kw_macros = macros.contains(kw_marker);
         for (usize k = 0; k <= BHasBuiltin; ++k) {
             static const char* const names[] = {"__COUNTER__", "__DATE__", "__TIME__", "assert", "__has_c_attribute",
-                                                "__has_cpp_attribute", "_Pragma", "__has_attribute", "__BASE_FILE__",
+                                                "__has_cpp_attribute", "_Pragma", "__pragma", "__has_attribute", "__BASE_FILE__",
                                                 "__INCLUDE_LEVEL__", "__has_builtin"};
             builtin_syms[k] = interner().intern(names[k]);
         }
@@ -2074,14 +2117,38 @@ struct Preprocessor {
             note_builtin(sym_line);
             note_builtin(sym_file);
             for (u32 b : builtin_syms) note_builtin(b);
+            init_unit_mark_bits();
         }
+    }
+    void init_unit_mark_bits() {
+        static constexpr const char* attr_names[] = {
+            "__attribute__", "__attribute", "alignas", "_Alignas", "asm", "__asm__", "__asm",
+            "__restrict", "__restrict__", "__ftl_restrict", "__extension__", "operator",
+            "__declspec", "__forceinline", "__alignof",
+            "__cdecl", "_cdecl", "__stdcall", "_stdcall", "__fastcall", "_fastcall",
+            "__vectorcall", "__thiscall", "__clrcall", "__unaligned", "__ptr32", "__ptr64", "__w64",
+#if defined(FTL_ABI_WIN64)
+            "__int8", "__int16", "__int32", "__int64",
+#endif
+        };
+        for (const char* s : attr_names) note_name(interner().intern(s), 4);
+        note_name(S_throw, 8);
+        note_name(S_try, 8);
+        usize wi = 0;
+        each_exc_unit_word(exc_unit_word_count, [&](StringView w) {
+            if (wi++ >= exc_cxx_words) note_name(interner().intern(w), 16);
+        });
+        for (u32 s = S_contract_assert; s <= S_pre; ++s) note_name(s, 32);
+        note_name(interner().intern("co_await"), 64);
+        note_name(interner().intern("co_yield"), 64);
+        note_name(interner().intern("co_return"), 64);
     }
     static Shared<MacroTable> initial_table(LexResult& l) {
         if (l.predefined_macros) {
             auto t = std::static_pointer_cast<MacroTable>(std::move(l.predefined_macros));
             l.predefined_macros = nullptr;
             if (t->predefined == 1 + (lex_options.cxx ? 1 : 0) + (lex_options.strict_std ? 2 : 0)
-                && !lex_options.cxx26 && !lex_options.contracts) {
+                && !lex_options.cxx26 && !lex_options.cxx_std && !lex_options.contracts) {
                 usize n = l.strings.size();
                 l.strings.reserve(n + (t->str_to - t->str_from));
                 for (u32 k = t->str_from; k < t->str_to; ++k) l.strings.push_back(l.strings[k]);
@@ -2092,7 +2159,7 @@ struct Preprocessor {
         return std::make_shared<MacroTable>();
     }
     void note_builtin(u32 sym) { note_name(sym, 2); }
-    bool needs_expansion_check(u32 sym) const { return !use_filter || (sym < maybe_macro.size() && maybe_macro[sym]); }
+    bool needs_expansion_check(u32 sym) const { return !use_filter || (sym < maybe_macro.size() && (maybe_macro[sym] & 3)); }
 
     static const Vec<Pair<String, String>>& inttypes_macros(bool binary = false) {
         auto list = [](InitList<const char*> convs) {
@@ -2101,6 +2168,16 @@ struct Preprocessor {
                 for (String pre : {"PRI", "SCN"}) {
                     if (pre == "SCN" && (String(c) == "X" || String(c) == "B")) continue;
                     auto add = [&](const String& suf, const String& len) { r.push_back({pre + c + suf, len + c}); };
+#if defined(FTL_ABI_WIN64)
+                    for (String kind : {"", "LEAST", "FAST"}) {
+                        add(kind + "8", pre == "SCN" ? "hh" : "");
+                        add(kind + "16", kind == "FAST" ? "ll" : pre == "SCN" ? "h" : "");
+                        add(kind + "32", kind == "FAST" ? "ll" : "");
+                        add(kind + "64", "ll");
+                    }
+                    add("MAX", "ll");
+                    add("PTR", "ll");
+#else
                     for (String kind : {"", "LEAST", "FAST"}) {
                         add(kind + "8", pre == "SCN" ? "hh" : "");
                         add(kind + "16", kind == "FAST" ? "l" : pre == "SCN" ? "h" : "");
@@ -2109,6 +2186,7 @@ struct Preprocessor {
                     }
                     add("MAX", "l");
                     add("PTR", "l");
+#endif
                 }
             }
             return r;
@@ -2336,9 +2414,15 @@ struct Preprocessor {
         text_macros("PTHREAD_MUTEX_INITIALIZER {0}\nPTHREAD_COND_INITIALIZER {0}\nPTHREAD_RWLOCK_INITIALIZER {0}\n");
         for (const char* pre : {"", "__"})
             fn_macros(String(pre) + "INT8_C(__x) __x\n" + pre + "INT16_C(__x) __x\n" + pre + "INT32_C(__x) __x\n" + pre
+#if defined(FTL_ABI_WIN64)
+                + "INT64_C(__x) __x ## LL\n" + pre + "INTMAX_C(__x) __x ## LL\n" + pre + "UINT8_C(__x) __x\n" + pre
+                + "UINT16_C(__x) __x\n" + pre + "UINT32_C(__x) __x ## U\n" + pre + "UINT64_C(__x) __x ## ULL\n" + pre
+                + "UINTMAX_C(__x) __x ## ULL\n");
+#else
                 + "INT64_C(__x) __x ## L\n" + pre + "INTMAX_C(__x) __x ## L\n" + pre + "UINT8_C(__x) __x\n" + pre
                 + "UINT16_C(__x) __x\n" + pre + "UINT32_C(__x) __x ## U\n" + pre + "UINT64_C(__x) __x ## UL\n" + pre
                 + "UINTMAX_C(__x) __x ## UL\n");
+#endif
         int_macro("__STDC_HOSTED__", 1);
         int_macro("__STDC_EMBED_NOT_FOUND__", 0);
         int_macro("__STDC_EMBED_FOUND__", 1);
@@ -2364,7 +2448,11 @@ struct Preprocessor {
         }
         int_macro("__SIZEOF_SHORT__", 2);
         int_macro("__SIZEOF_INT__", 4);
+#if defined(FTL_ABI_WIN64)
+        int_macro("__SIZEOF_LONG__", 4);
+#else
         int_macro("__SIZEOF_LONG__", target_long_size);
+#endif
         int_macro("__SIZEOF_LONG_LONG__", 8);
         int_macro("__SIZEOF_POINTER__", target_ptr_size);
         int_macro("__SIZEOF_SIZE_T__", target_long_size);
@@ -2393,21 +2481,24 @@ struct Preprocessor {
                     {"__cpp_size_t_suffix", 202011}, {"__cpp_digit_separators", 201309},
                     {"__cpp_unicode_characters", 201411}})
                 int_macro(n, v, true);
-            int_macro("__cpp_lib_ranges", 202302, true);
+            if (!lex_options.no_stdincxx) int_macro("__cpp_lib_ranges", 202302, true);
             int_macro("__cpp_exceptions", 199711, true);
-            for (auto& [n, v] : cxx_feature_macros) int_macro(n, v, true);
+            for (auto& [n, v] : cxx_feature_macros)
+                if (!lex_options.no_stdincxx || !StringView(n).starts_with("__cpp_lib_")) int_macro(n, v, true);
             if (lex_options.contracts) int_macro("__cpp_contracts", 202502, true);
-            if (lex_options.contracts && lex_options.cxx26) {
+            if (!lex_options.no_stdincxx && lex_options.contracts && lex_options.cxx26) {
                 int_macro("__cpp_lib_contracts", 202502, true);
                 int_macro("__cpp_lib_replaceable_contract_violation_handler", 202603, true);
             }
-            if (lex_options.cxx26) {
-                int_macro("__cpp_deleted_function", 202403, true);
-                int_macro("__cpp_lib_constrained_equality", 202403, true);
-                int_macro("__cpp_lib_saturation_arithmetic", 202603, true);
-                int_macro("__cpp_lib_tuple_like", 202311, true);
-            } else {
-                int_macro("__cpp_lib_tuple_like", 202207, true);
+            if (lex_options.cxx26) int_macro("__cpp_deleted_function", 202403, true);
+            if (!lex_options.no_stdincxx) {
+                if (lex_options.cxx26) {
+                    int_macro("__cpp_lib_constrained_equality", 202403, true);
+                    int_macro("__cpp_lib_saturation_arithmetic", 202603, true);
+                    int_macro("__cpp_lib_tuple_like", 202311, true);
+                } else {
+                    int_macro("__cpp_lib_tuple_like", 202207, true);
+                }
             }
         }
         if (lex_options.strict_std) int_macro("__FTL_STRICT_STD", 1);
@@ -2440,7 +2531,7 @@ struct Preprocessor {
                 int_macro(n, 1);
             if (target_has_threads)
                 int_macro("__STDCPP_THREADS__", 1);
-            int_macro("__cplusplus", lex_options.cxx26 ? 202400 : 202302, true);
+            int_macro("__cplusplus", lex_options.cxx_std ? lex_options.cxx_std : (lex_options.cxx26 ? 202400 : 202302), true);
         } else {
             int_macro("__GNUC_STDC_INLINE__", 1);
             int_macro("__STDC__", 1);
@@ -3358,7 +3449,7 @@ struct Preprocessor {
             static_name("__has_c_attribute"), static_name("__has_cpp_attribute"),
             static_name("__has_builtin"), static_name("__has_attribute"),
             static_name("__has_feature"), static_name("__has_extension"), static_name("__has_embed"),
-            static_name("__has_ftlc_plugin")};
+            static_name("__has_warning"), static_name("__has_ftlc_plugin")};
         return std::ranges::contains(queries, sym);
     }
     Vec<u8> builtin_named;
@@ -3626,7 +3717,8 @@ struct Preprocessor {
             if (share) {
                 note_define(name);
                 const Macro* old = macros.find(name);
-                m.serial = old && same_macro(*old, m) ? old->serial : ++macro_serial;
+                if (old && same_macro(*old, m)) m.serial = old->serial, m.val_id = old->val_id;
+                else m.serial = ++macro_serial;
             }
             macros[name] = std::move(m);
             note_macro(name);
@@ -3723,6 +3815,26 @@ struct Preprocessor {
                     text += (text.empty() ? "" : " ")
                         + (in[i].kind == Tok::StrLit ? "\"" + lx.strings[in[i].str] + "\"" : String(spell(in[i])));
                 pragma_operator(at, std::move(text));
+            } else if (!at_line_end() && in[i].kind == Tok::Ident && interner().name(in[i].sym) == "comment"
+                       && in[i + 1].kind == Tok::LParen) {
+                usize k = i + 2;
+                if (k + 2 < in.size() && in[k].kind == Tok::Ident && in[k + 1].kind == Tok::Comma) {
+                    StringView kind = interner().name(in[k].sym);
+                    if (kind == "lib" || kind == "linker") {
+                        Vec<Token> raw;
+                        for (usize q = k + 2; q < in.size() && !in[q].line_start && in[q].kind != Tok::RParen; ++q)
+                            raw.push_back(in[q]);
+                        Vec<Token> ex = expand_tokens(raw);
+                        String val;
+                        for (const Token& t : ex) {
+                            if (t.kind == Tok::StrLit) val += lx.strings[t.str];
+                        }
+                        if (!val.empty()) {
+                            auto& dst = (kind == "lib") ? lx.pragma_libs : lx.pragma_linker;
+                            if (!contains(dst, val)) dst.push_back(std::move(val));
+                        }
+                    }
+                }
             } else if (!at_line_end() && in[i].kind == Tok::Ident
                        && (interner().name(in[i].sym) == "push_macro" || interner().name(in[i].sym) == "pop_macro")
                        && in[i + 1].kind == Tok::LParen && in[i + 2].kind == Tok::StrLit) {
@@ -3788,7 +3900,7 @@ struct Preprocessor {
             : may(p.maybe_macro.data()), n(p.use_filter ? p.maybe_macro.size() : 0),
               also(p.in_condition ? p.sym_defined : ~0u), keywords(p.kw_macros) {}
         [[gnu::always_inline]] bool has(const Token& t) const {
-            return t.kind == Tok::Ident ? !n || (t.sym < n && may[t.sym]) || t.sym == also : keywords && is_keyword(t.kind);
+            return t.kind == Tok::Ident ? !n || (t.sym < n && (may[t.sym] & 3)) || t.sym == also : keywords && is_keyword(t.kind);
         }
     };
     bool expand_token(const Token& t, const TokenList& seq, usize& k) {
@@ -3865,7 +3977,7 @@ struct Preprocessor {
         if (!open_reads.empty()) [[unlikely]]
             if (bool identity = m.body.size() == 1 && !m.function_like && m.body[0].kind == Tok::Ident && m.body[0].sym == name;
                 !identity && open_reads.back().expanded.insert(name).second)
-                note_dep(name, value_of(name));
+                note_dep(name, macro_val_id(&m));
         if (m.function_like) {
             usize n = args.size() <= 1 && (args.empty() || args[0].empty()) ? m.params.empty() ? 0 : 1 : args.size();
             usize need = m.params.size() - (m.variadic ? 1 : 0);
@@ -3955,7 +4067,11 @@ struct Preprocessor {
             return;
         }
         push_active(name);
+#if defined(FTL_ABI_WIN64)
+        if (m.plain && m.function_like && !(m.variadic && va_absent)) {
+#else
         if (m.plain && m.function_like) {
+#endif
             expand_plain(at, m, name, args);
             pop_active(name);
             return;
@@ -4061,6 +4177,14 @@ struct Preprocessor {
                 if (pi >= 0) {
                     bool paste_prev = !pastes.empty() && pastes.back() == seq.size();
                     bool paste_next = prepared ? j + 1 < b.size() && (m.info[j + 1] & 0x80) : hash_hash_at(b, j + 1);
+#if defined(FTL_ABI_WIN64)
+                    // MSVC / clang-cl extension: elide comma immediately preceding an omitted __VA_ARGS__
+                    if (m.variadic && pi == int(m.params.size()) - 1 && va_absent && !gnu_comma
+                        && !paste_prev && !paste_next && !seq.empty() && seq.back().kind == Tok::Comma) {
+                        seq.pop_back();
+                        continue;
+                    }
+#endif
                     usize first = seq.size();
                     bool lead_empty = false, arg_tail_space = false;
                     if (paste_prev || paste_next || gnu_comma) {
@@ -4225,7 +4349,7 @@ struct Preprocessor {
         u32 sym = interner().intern(name);
         if (push) {
             const Macro* m = macros.find(sym);
-            if (!open_reads.empty()) note_dep(sym, value_of(sym));
+            if (!open_reads.empty()) note_dep(sym, macro_val_id(m));
             pushed_macros.push_back({sym, {m != nullptr, m ? *m : Macro{}}});
             return;
         }
@@ -4390,7 +4514,7 @@ struct Preprocessor {
             && it->body[0].kind == Tok::Ident && it->body[0].sym == builtin_syms[BAssert])
             it = nullptr, builtin_assert = true;
         if (builtin_assert && !open_reads.empty()) [[unlikely]]
-            note_dep(sym_ndebug, macros.contains(sym_ndebug) ? "\x02" : "\x01");
+            note_dep(sym_ndebug, macros.contains(sym_ndebug) ? ValDefined : ValUndef);
         if (!it && t.sym == sym_line) {
             Token l = t;
             l.kind = Tok::IntLit;
@@ -4411,7 +4535,7 @@ struct Preprocessor {
                                               : include_level(use_line(t));
                 if (t.sym == builtin_syms[BCounter] && !open_reads.empty() && !replaying) {
                     read_log.push_back({0, 0, 4, {}});
-                    if (share) note_dep(t.sym, {});
+                    if (share) note_dep(t.sym, ValEmpty);
                 }
                 dst->push_back(c);
                 return true;
@@ -4694,18 +4818,23 @@ struct Preprocessor {
     u32 *marks = nullptr, *mark_end = nullptr, *mark_cap = nullptr;
     usize noted = 0;
     Vec<u32>* mark_store = nullptr;
-    enum : u8 { RunPass, RunIdent, RunStop, RunHash, RunKeyword, RunMark, RunMarkKeyword };
+    Vec<u32> unit_marks;
+    u8 unit_words = 0;
+    enum : u8 { RunPass, RunIdent, RunLBrack, RunStop, RunHash, RunKeyword, RunMark, RunMarkKeyword };
     static constexpr Array<u8, 256> run_class = [] {
         Array<u8, 256> a{};
         for (usize k = 0; k < 256; ++k)
             if (is_keyword(static_cast<Tok>(k))) a[k] = RunKeyword;
-        a[u8(Tok::Ident)] = RunIdent, a[u8(Tok::Eof)] = RunStop, a[u8(Tok::Hash)] = RunHash;
+        a[u8(Tok::Ident)] = RunIdent, a[u8(Tok::LBrack)] = RunLBrack, a[u8(Tok::Eof)] = RunStop, a[u8(Tok::Hash)] = RunHash;
         for (Tok k : finish_checked) a[u8(k)] = is_keyword(k) ? RunMarkKeyword : RunMark;
         return a;
     }();
     void note_output(usize to, usize room) {
         while (mark_end != marks && mark_end[-1] >= to) --mark_end;
+        while (!unit_marks.empty() && unit_marks.back() >= to) unit_marks.pop_back();
         const Token* t = dst->data();
+        const u8* mm = maybe_macro.data();
+        const usize mn = maybe_macro.size();
         usize k = min(noted, to);
         if (usize n = to - k + room; usize(mark_cap - mark_end) < n) {
             if (!mark_store) return void(marks = nullptr);
@@ -4714,8 +4843,19 @@ struct Preprocessor {
             marks = mark_store->data(), mark_end = marks + have, mark_cap = marks + mark_store->size();
         }
         for (; k < to; ++k) {
-            u8 c = run_class[u8(t[k].kind)];
-            if (c >= RunMark || (c == RunIdent && t[k].sym == builtin_syms[BPragma])) *mark_end++ = u32(k);
+            if (t[k].kind == Tok::Ident) {
+                if (t[k].sym == builtin_syms[BPragma] || t[k].sym == builtin_syms[BMsPragma]) *mark_end++ = u32(k);
+                if (t[k].sym < mn) {
+                    u8 m = mm[t[k].sym];
+                    if (m & 4) unit_marks.push_back(u32(k));
+                    unit_words |= u8(m >> 3);
+                }
+            } else {
+                u8 c = run_class[u8(t[k].kind)];
+                if (c >= RunMark) *mark_end++ = u32(k);
+                else if (c == RunLBrack && (k + 1 >= to || t[k + 1].kind == Tok::LBrack))
+                    unit_marks.push_back(u32(k));
+            }
         }
         noted = to;
     }
@@ -4756,15 +4896,42 @@ struct Preprocessor {
                 const u8* mm = maybe_macro.data();
                 const usize mn = maybe_macro.size(), shift = dst->size() - i;
                 u32* mk = mark_end;
-                if (u8 c = run_class[u8(u->kind)]; c >= RunMark || (c == RunIdent && u->sym == builtin_syms[BPragma]))
-                    *mk++ = u32(i + shift);
+                auto lbrack_special = [&](const Token* q) {
+                    Tok nk = q[1].kind;
+                    return nk == Tok::LBrack || nk == Tok::Hash || nk == Tok::Eof
+                        || (nk == Tok::Ident && q[1].sym < mn && (mm[q[1].sym] & 3))
+                        || (Kw && is_keyword(nk));
+                };
+                if (u->kind == Tok::Ident) {
+                    if (u->sym == builtin_syms[BPragma] || u->sym == builtin_syms[BMsPragma]) *mk++ = u32(i + shift);
+                    if (u->sym < mn) {
+                        u8 m = mm[u->sym];
+                        if (m & 4) unit_marks.push_back(u32(i + shift));
+                        unit_words |= u8(m >> 3);
+                    }
+                } else {
+                    u8 c = run_class[u8(u->kind)];
+                    if (c >= RunMark) *mk++ = u32(i + shift);
+                    else if (c == RunLBrack && lbrack_special(u)) unit_marks.push_back(u32(i + shift));
+                }
                 for (++u;; ++u) {
                     if (u->kind == Tok::Ident) {
-                        if (u->sym < mn && mm[u->sym]) break;
+                        if (u->sym < mn) [[likely]] {
+                            u8 m = mm[u->sym];
+                            if (m) [[unlikely]] {
+                                if (m & 3) break;
+                                if (m & 4) unit_marks.push_back(u32(usize(u - in.p) + shift));
+                                unit_words |= u8(m >> 3);
+                            }
+                        }
                         continue;
                     }
                     u8 c = run_class[u8(u->kind)];
                     if (c == RunPass) [[likely]] continue;
+                    if (c == RunLBrack) {
+                        if (lbrack_special(u)) unit_marks.push_back(u32(usize(u - in.p) + shift));
+                        continue;
+                    }
                     if (c == RunStop || (c == RunHash && u->line_start) || (Kw && (c == RunKeyword || c == RunMarkKeyword)))
                         break;
                     if (c >= RunMark) *mk++ = u32(usize(u - in.p) + shift);
@@ -4777,7 +4944,7 @@ struct Preprocessor {
                 const u8* mm = maybe_macro.data();
                 usize mn = maybe_macro.size();
                 for (;; ++u)
-                    if (u->kind == Tok::Ident ? u->sym < mn && mm[u->sym]
+                    if (u->kind == Tok::Ident ? u->sym < mn && (mm[u->sym] & 3)
                                               : u->kind == Tok::Eof || (u->kind == Tok::Hash && u->line_start)
                                                     || (Kw && is_keyword(u->kind)))
                         break;
@@ -5143,10 +5310,10 @@ struct Preprocessor {
                               "__STDC_WANT_IEC_60559_TYPES_EXT__", "__has_embed", "if", "ifdef", "ifndef", "endif", "else",
                               "elif", "elifdef", "elifndef", "__has_include", "__has_include_next", "__has_c_attribute",
                               "__has_cpp_attribute", "__has_builtin", "__has_attribute", "__has_feature",
-                              "__has_extension", "__has_ftlc_plugin", "GCC", "message", "warning", "error",
+                              "__has_extension", "__has_warning", "__has_ftlc_plugin", "GCC", "message", "warning", "error",
                               "__ASSEMBLER__", "once", "unroll", "__STRICT_ANSI__", "NDEBUG", "__ftl_support",
                               "__ftl_tu_end", "__ftl_assert_off", "define", "pragma", "co_await", "co_yield", "co_return",
-                              "_Pragma", "__LINE__"})
+                              "_Pragma", "__pragma", "__LINE__"})
             interner().intern(w);
         static_cast<void>(is_predefined(0)), static_cast<void>(alt_token_spelling(0, Token{}));
         if (lx.preprocessed || !lx.lits.empty() || in_parallel_job()) return false;
@@ -5486,6 +5653,7 @@ struct Preprocessor {
         if (it == reads.end()) return;
         unit_reads.insert(read);
         unit_read_of.note(read_file[read], read);
+        if (read_file[read] < pragma_once.size() && pragma_once[read_file[read]] == 2) once[read_file[read]] = 1;
         ++replaying;
         for (u32 k = it->second.first; k < it->second.second; ++k) {
             const UnitChange& c = read_log[k];
@@ -5500,6 +5668,8 @@ struct Preprocessor {
                 }
                 unit_reads.insert(c.read);
                 unit_read_of.note(read_file[c.read], c.read);
+                if (read_file[c.read] < pragma_once.size() && pragma_once[read_file[c.read]] == 2)
+                    once[read_file[c.read]] = 1;
             } else {
                 unit_change(c.sym);
                 set_def_read(c.sym, c.read);
@@ -5509,14 +5679,16 @@ struct Preprocessor {
         }
         --replaying;
     }
+    static constexpr u32 ValUncomputed = 0, ValUndef = 1, ValDefined = 2, ValGuardUndef = 3, ValNotFound = 4,
+                         ValEmpty = 5, ValFirst = 6;
+    static constexpr u32 DepCondBit = 0x80000000u, DepCounterBit = 0x40000000u;
     struct Dep {
         u32 sym;
         u32 via;
-        String value;
+        u32 val;
     };
     struct FileRead {
         Vec<u32> ctx;
-        Vec<Dep> deps;
         u32 n;
         Vec<u32> own;
     };
@@ -5527,6 +5699,7 @@ struct Preprocessor {
             if (id / 64 >= bits.size()) bits.resize(id / 64 + 8, 0);
             bits[id / 64] |= u64{1} << (id & 63);
         }
+        void clear() { std::ranges::fill(bits, 0); }
     };
     struct UnitReads {
         Vec<u32> read;
@@ -5542,32 +5715,37 @@ struct Preprocessor {
     };
     struct OpenRead {
         UnorderedSet<u32> defined, expanded, unsure;
-        IdSet included;
+        IdSet included, shared_in;
         Vec<Dep> deps;
-        UnorderedMap<u64, Vec<String>> dep_keys;
-        u32 n, log_from;
-        usize frame, cond;
+        UnorderedMap<u64, u32> dep_first;
+        UnorderedMap<u64, Vec<u32>> dep_extra;
+        u64 defined_bloom = 0, unsure_bloom = 0;
+        u32 shared_in_gen = 0;
+        u32 n = 0, log_from = 0;
+        usize frame = 0, cond = 0;
         Vec<u32> ctx;
-        bool kept;
-        i64 counter;
+        bool kept = true;
+        i64 counter = 0;
         usize state_from = 0;
         UnorderedMap<u32, Pair<u32, u32>> was;
     };
     UnorderedMap<u32, Vec<FileRead>> file_reads;
-    Vec<OpenRead> open_reads;
+    Vec<OpenRead> open_reads, free_open_reads;
+    u32 global_unsure_gen = 1;
     Vec<u32> read_file{0}, read_parent{0};
-    UnorderedMap<u32, Vec<Dep>> read_deps;
+    Vec<Vec<Dep>> read_deps;
     UnorderedMap<u32, Vec<u32>> read_nested, reads_inside;
     Vec<u32> read_guard_sym{0};
     struct Use {
-        String value;
+        u32 val;
         u32 sym;
         u32 serial;
     };
     UnorderedMap<u32, Vec<Use>> used_from;
     UnorderedMap<u64, u32> used_at;
     UnorderedMap<u32, Vec<u32>> used_inside;
-    UnorderedMap<u64, bool> same_value;
+    mutable UnorderedMap<String, u32> dep_val_ids;
+    mutable u32 next_dep_val_id = ValFirst;
     UnitReads unit_read_of;
     Vec<Vec<u32>> read_order;
     Vec<u32> walked_at;
@@ -5588,7 +5766,23 @@ struct Preprocessor {
             v += t.space ? " " : "", v += t.kind == Tok::StrLit ? '"' + lx.strings[t.str] + '"' + std::to_string(t.suffix) : spell(t);
         return v;
     }
-    String value_of(u32 sym) const { return macro_value(macros.find(sym)); }
+    u32 counter_val_id(i64 c) const {
+        if (c >= 0 && u64(c) < DepCounterBit) return DepCounterBit | u32(c);
+        String s = "\x07" + std::to_string(c);
+        auto [it, fresh] = dep_val_ids.try_emplace(std::move(s), next_dep_val_id);
+        if (fresh) ++next_dep_val_id;
+        return it->second;
+    }
+    u32 macro_val_id(const Macro* m) const {
+        if (!m) return ValUndef;
+        if (u32 id = m->val_id) return id;
+        if (!m->function_like && m->body.empty()) return m->val_id = ValEmpty;
+        String v = macro_value(m);
+        auto [it, fresh] = dep_val_ids.try_emplace(std::move(v), next_dep_val_id);
+        if (fresh) ++next_dep_val_id;
+        return m->val_id = it->second;
+    }
+    u32 value_id_of(u32 sym) const { return macro_val_id(macros.find(sym)); }
     bool same_macro(const Macro& a, const Macro& b) const {
         if (a.function_like != b.function_like || a.variadic != b.variadic || a.params != b.params || a.body.size() != b.body.size())
             return false;
@@ -5610,8 +5804,9 @@ struct Preprocessor {
         u32 s = macro_state(sym), at = u32(read_file.size());
         for (OpenRead& r : open_reads) r.was.try_emplace(sym, s, at);
         usize c = cond_now();
+        u64 sbit = u64{1} << (sym & 63);
         for (OpenRead& r : open_reads)
-            if (r.cond == c) r.defined.insert(sym);
+            if (r.cond == c) r.defined.insert(sym), r.defined_bloom |= sbit;
     }
     usize cond_now() {
         auto guarded = [&](u32 f) { return read_guard_of(f).plain; };
@@ -5619,11 +5814,11 @@ struct Preprocessor {
         for (const Frame& f : frames) g += guarded(f.file);
         return open_ifs.size() - min(g, open_ifs.size());
     }
-    void note_dep(u32 sym, const String& value, u32 via = 0, u32 from = 0) {
+    void note_dep(u32 sym, u32 val, u32 via = 0, u32 from = 0, usize stop_k = 0) {
         u32 d = sym < def_read.size() ? def_read[sym] : 0;
-        if (u32 m = d & ~text_bit; m && !via && m != open_reads.back().n && value != "\x01" && value != "\x03")
-            if (auto [at, fresh] = used_at.try_emplace(u64{m} << 32 | sym, 0); fresh || used_from[m][at->second].value != value)
-                at->second = u32(used_from[m].size()), used_from[m].push_back({String(value), sym, serial_of(sym)});
+        if (u32 m = d & ~text_bit; m && !via && m != open_reads.back().n && val != ValUndef && val != ValGuardUndef)
+            if (auto [at, fresh] = used_at.try_emplace(u64{m} << 32 | sym, 0); fresh || used_from[m][at->second].val != val)
+                at->second = u32(used_from[m].size()), used_from[m].push_back({val, sym, serial_of(sym)});
         for (u32 a = d & ~text_bit; from && a; a = read_parent[a])
             if (a == from) d = 0;
         auto own = [&](const OpenRead& r) {
@@ -5636,29 +5831,38 @@ struct Preprocessor {
                 }
             return seen;
         };
-        for (OpenRead& r : open_reads)
-            if (r.unsure.contains(sym)) r.kept = false;
-        for (usize k = open_reads.size(); k-- > 0;) {
+        u64 sbit = u64{1} << (sym & 63);
+        for (usize k = stop_k; k < open_reads.size(); ++k) {
             OpenRead& r = open_reads[k];
-            u32 o = r.defined.contains(sym) ? ~0u : own(r);
+            if (r.kept && (r.unsure_bloom & sbit) && r.unsure.contains(sym)) r.kept = false;
+        }
+        for (usize k = open_reads.size(); k-- > stop_k;) {
+            OpenRead& r = open_reads[k];
+            u32 o = ((r.defined_bloom & sbit) && r.defined.contains(sym)) ? ~0u : own(r);
             if (o == ~0u) return;
-            bool cond = o && !via && !value.starts_with('\x06');
+            bool cond = o && !via && !(val & DepCondBit);
             u32 w = cond ? o : via;
-            Vec<String>& noted = r.dep_keys[u64{sym} << 32 | w];
-            String v = sym == builtin_syms[BCounter] ? std::to_string(r.counter) : cond ? "\x06" + value : value;
-            if (std::ranges::contains(noted, v)) return;
-            noted.push_back(v), r.deps.push_back({sym, w, v});
+            u32 v = sym == builtin_syms[BCounter] ? counter_val_id(r.counter) : cond ? (val | DepCondBit) : val;
+            u64 key = u64{sym} << 32 | w;
+            auto [it, fresh] = r.dep_first.try_emplace(key, v);
+            if (!fresh) {
+                if (it->second == v) return;
+                Vec<u32>& extra = r.dep_extra[key];
+                if (std::ranges::contains(extra, v)) return;
+                extra.push_back(v);
+            }
+            r.deps.push_back({sym, w, v});
             if (!via) via = r.n;
         }
     }
     void note_tests(usize j, bool def_only, bool ifndef = false) {
         static const u32 s_define = static_name("define"), s_endif = static_name("endif");
-        if (ifndef && in[j].kind == Tok::Ident && value_of(in[j].sym) == "\x01" && in[j + 1].kind == Tok::Hash
+        if (ifndef && in[j].kind == Tok::Ident && !macros.contains(in[j].sym) && in[j + 1].kind == Tok::Hash
             && in[j + 1].line_start && name_sym(in[j + 2]) == s_define && in[j + 3].kind == Tok::Ident
             && in[j + 3].sym == in[j].sym && in[j + 4].kind != Tok::LParen) {
             usize k = j + 4;
             while (in[k].kind != Tok::Eof && !in[k].line_start) ++k;
-            if (in[k].kind == Tok::Hash && name_sym(in[k + 1]) == s_endif) return note_dep(in[j].sym, "\x03");
+            if (in[k].kind == Tok::Hash && name_sym(in[k + 1]) == s_endif) return note_dep(in[j].sym, ValGuardUndef);
         }
         bool after_defined = false;
         for (; in[j].kind != Tok::Eof && !in[j].line_start; ++j) {
@@ -5667,20 +5871,22 @@ struct Preprocessor {
                 after_defined = true;
                 continue;
             }
-            String v = value_of(in[j].sym);
-            note_dep(in[j].sym, (def_only || after_defined) && v != "\x01" ? String("\x02") : v);
+            if (def_only || after_defined)
+                note_dep(in[j].sym, macros.contains(in[j].sym) ? ValDefined : ValUndef);
+            else
+                note_dep(in[j].sym, value_id_of(in[j].sym));
             after_defined = false;
         }
     }
-    String first_value(u32 n, u32 sym) const {
+    u32 first_value_id(u32 n, u32 sym) const {
         auto it = reads.find(n);
         for (u32 k = it == reads.end() ? 0 : it->second.first; it != reads.end() && k < it->second.second; ++k)
             if (const UnitChange& c = read_log[k]; c.kind == 2) {
-                if (String v = first_value(c.read, sym); v != "\x04") return v;
+                if (u32 v = first_value_id(c.read, sym); v != ValNotFound) return v;
             } else if (c.kind < 2 && c.sym == sym) {
-                return c.kind ? macro_value(&c.m) : "\x01";
+                return c.kind ? macro_val_id(&c.m) : ValUndef;
             }
-        return "\x04";
+        return ValNotFound;
     }
     bool branch_guarded(u32 id) const { return id < read_guards.size() && read_guards[id].sym && !read_guards[id].plain; }
     bool nested_hold(u32 n) {
@@ -5690,15 +5896,13 @@ struct Preprocessor {
             if (!has_read(m, read_guard_sym[m])) continue;
             for (const Use& u : used_from.find(m)->second) {
                 if (u.sym < def_read.size() && (def_read[u.sym] & ~text_bit) == m) continue;
-                if (u.value == "\x02") {
+                if (u.val == ValDefined) {
                     if (!is_defined(u.sym)) return false;
                     continue;
                 }
                 u32 s = serial_of(u.sym);
                 if (s && s == u.serial) continue;
-                auto [eq, fresh] = same_value.try_emplace(u64{s} << 32 | u.serial, false);
-                if (fresh || !s || !u.serial) eq->second = value_of(u.sym) == u.value;
-                if (!eq->second) return false;
+                if (value_id_of(u.sym) != u.val) return false;
             }
         }
         return true;
@@ -5707,15 +5911,18 @@ struct Preprocessor {
         const Macro* m = macros.find(sym);
         return m ? m->serial : 0;
     }
+    bool dep_holds(const Dep& d, u32 n) const {
+        bool cond = (d.val & DepCondBit) != 0, has = d.via && unit_read_of.of(read_file[d.via]);
+        if (cond ? !has : has && !branch_guarded(read_file[d.via])) return true;
+        u32 v = d.sym == builtin_syms[BCounter] ? counter_val_id(next_counter) : value_id_of(d.sym);
+        u32 want = d.val & ~DepCondBit;
+        if (want == ValGuardUndef) return v == ValUndef || v == first_value_id(n, d.sym);
+        return v == want || (want == ValDefined && v != ValUndef);
+    }
     bool deps_hold(const Vec<Dep>& deps, u32 n) const {
-        return std::ranges::all_of(deps, [&](const Dep& d) {
-            bool cond = d.value.starts_with('\x06'), has = d.via && unit_read_of.of(read_file[d.via]);
-            if (cond ? !has : has && !branch_guarded(read_file[d.via])) return true;
-            String v = d.sym == builtin_syms[BCounter] ? std::to_string(next_counter) : value_of(d.sym);
-            StringView want = StringView(d.value).substr(cond);
-            if (want == "\x03") return v == "\x01" || v == first_value(n, d.sym);
-            return v == want || (want == "\x02" && v != "\x01");
-        });
+        for (const Dep& d : deps)
+            if (!dep_holds(d, n)) return false;
+        return true;
     }
     bool has_pragma_once(u32 file) {
         u32 id = program_files->id[file];
@@ -5902,7 +6109,12 @@ struct Preprocessor {
         usize upto = open_reads.size();
         for (; upto; --upto)
             if (auto w = open_reads[upto - 1].was.find(sym); w != open_reads[upto - 1].was.end() && w->second.second <= n) break;
-        for (usize k = 0; k < upto; ++k) open_reads[k].unsure.insert(sym), open_reads[k].expanded.erase(sym);
+        u64 sbit = u64{1} << (sym & 63);
+        for (usize k = 0; k < upto; ++k) {
+            if (open_reads[k].unsure.insert(sym).second)
+                open_reads[k].unsure_bloom |= sbit, ++global_unsure_gen;
+            open_reads[k].expanded.erase(sym);
+        }
     }
     UnorderedMap<u32, Vec<Pair<u32, u32>>> read_net;
     void unsure_from(u32 n) {
@@ -5914,8 +6126,25 @@ struct Preprocessor {
     void share_read(u32 n) {
         if (!open_reads.empty()) reads_inside[open_reads.back().n].push_back(n);
         have_read(n);
-        if (auto d = open_reads.empty() ? read_deps.end() : read_deps.find(n); d != read_deps.end())
-            for (const Dep& e : d->second) note_dep(e.sym, e.value, e.via ? e.via : n, n);
+        if (!open_reads.empty() && n < read_deps.size() && !read_deps[n].empty()) {
+            usize stop_k = 0;
+            for (usize k = open_reads.size(); k-- > 0;)
+                if (open_reads[k].shared_in_gen == global_unsure_gen && open_reads[k].shared_in.contains(n)) {
+                    stop_k = k + 1;
+                    break;
+                }
+            if (stop_k < open_reads.size()) {
+                const Vec<Dep>& deps = read_deps[n];
+                if (open_reads.back().deps.empty()) open_reads.back().deps.reserve(deps.size());
+                for (const Dep& e : deps) note_dep(e.sym, e.val, e.via ? e.via : n, n, stop_k);
+                OpenRead& top_r = open_reads.back();
+                if (top_r.shared_in_gen != global_unsure_gen) {
+                    top_r.shared_in.clear();
+                    top_r.shared_in_gen = global_unsure_gen;
+                }
+                top_r.shared_in.insert(n);
+            }
+        }
         bool top = cond_now() == 0;
         if (!open_reads.empty() && top) read_nested[open_reads.back().n].push_back(n);
         ++share_stamp;
@@ -5970,18 +6199,28 @@ struct Preprocessor {
     }
     bool defined_in(u32 sym, u32 n) const {
         u32 a = sym < def_read.size() ? def_read[sym] & ~text_bit : 0;
-        while (a && a != n) a = read_parent[a];
-        return a;
+        while (a > n) a = read_parent[a];
+        return a == n;
     }
     void read_before(u32 n) {
-        auto d = read_deps.find(n);
-        if (d == read_deps.end()) return;
-        for (OpenRead& r : open_reads)
-            if (r.kept && n < r.n)
-                r.kept = none_of(d->second, [&](const Dep& e) {
-                    return e.sym != read_guard_sym[n] && (r.defined.contains(e.sym) || defined_in(e.sym, r.n))
-                        && !deps_hold({e}, n);
-                });
+        if (n >= read_deps.size() || read_deps[n].empty()) return;
+        const Vec<Dep>& deps = read_deps[n];
+        u32 guard = read_guard_sym[n];
+        for (OpenRead& r : open_reads) {
+            if (!r.kept || n >= r.n) continue;
+            bool has_was = !r.was.empty();
+            u64 dbloom = r.defined_bloom;
+            if (!dbloom && !has_was) continue;
+            for (const Dep& e : deps) {
+                if (e.sym == guard) continue;
+                bool in_r = ((dbloom >> (e.sym & 63) & 1) && r.defined.contains(e.sym))
+                    || (has_was && defined_in(e.sym, r.n));
+                if (in_r && !dep_holds(e, n)) {
+                    r.kept = false;
+                    break;
+                }
+            }
+        }
     }
     bool shared_include(u32 file, u32 twin) {
         u32 id = program_files->id[file];
@@ -6005,8 +6244,8 @@ struct Preprocessor {
         if (!skip && (g || po || bg))
             if (auto it = file_reads.find(id); it != file_reads.end())
                 for (const FileRead& r : it->second)
-                    if (r.ctx == include_ctx && deps_hold(r.deps, r.n) && nested_hold(r.n) && plain_hold(r.n)
-                        && own_hold(r.own)) {
+                    if (r.ctx == include_ctx && (r.n >= read_deps.size() || deps_hold(read_deps[r.n], r.n))
+                        && nested_hold(r.n) && plain_hold(r.n) && own_hold(r.own)) {
                         same = r.n;
                         break;
                     }
@@ -6066,11 +6305,28 @@ struct Preprocessor {
         unit_reads.insert(n);
         if (!open_reads.empty()) read_log.push_back({read_guard_sym[n], n, 3, {}});
         if (!open_reads.empty() && c == 0) read_nested[open_reads.back().n].push_back(n);
-        open_reads.push_back({{}, {}, {}, {}, {}, {}, n, u32(read_log.size()), frames.size() + 1, c, include_ctx, true, next_counter});
+        if (!free_open_reads.empty()) {
+            open_reads.push_back(std::move(free_open_reads.back()));
+            free_open_reads.pop_back();
+            OpenRead& nr = open_reads.back();
+            nr.defined.clear(), nr.expanded.clear(), nr.unsure.clear();
+            nr.included.clear(), nr.shared_in.clear();
+            nr.deps.clear(), nr.dep_first.clear(), nr.dep_extra.clear(), nr.was.clear();
+            nr.defined_bloom = 0, nr.unsure_bloom = 0, nr.shared_in_gen = 0;
+            nr.n = n, nr.log_from = u32(read_log.size()), nr.frame = frames.size() + 1, nr.cond = c;
+            nr.ctx = include_ctx, nr.kept = true, nr.counter = next_counter;
+        } else {
+            open_reads.emplace_back();
+            OpenRead& nr = open_reads.back();
+            nr.n = n, nr.log_from = u32(read_log.size()), nr.frame = frames.size() + 1, nr.cond = c;
+            nr.ctx = include_ctx, nr.kept = true, nr.counter = next_counter;
+        }
         open_reads.back().state_from = file_state_of(file) == 1 ? ~usize{0} : dst->size();
         u32 guard = g ? g : po ? 0 : bg;
-        if (guard)
-            for (OpenRead& r : open_reads) r.defined.insert(guard);
+        if (guard) {
+            u64 gbit = u64{1} << (guard & 63);
+            for (OpenRead& r : open_reads) r.defined.insert(guard), r.defined_bloom |= gbit;
+        }
         if (bg && is_defined(bg)) unit_read_of.note(id, n), open_reads.back().kept = false;
         else unit_read_of[id] = n;
         if (open_reads.size() > 1) reads_inside[open_reads[open_reads.size() - 2].n].push_back(n);
@@ -6111,7 +6367,8 @@ struct Preprocessor {
         OpenRead r = std::move(open_reads.back());
         open_reads.pop_back();
         reads[r.n] = {r.log_from, u32(read_log.size())};
-        read_deps[r.n] = r.deps;
+        if (r.n >= read_deps.size()) read_deps.resize(r.n + 64);
+        read_deps[r.n] = std::move(r.deps);
         Vec<Pair<u32, u32>> net;
         for (const auto& [sym, w] : r.was)
             if (u32 now = macro_state(sym); now != w.first && sym != read_guard_sym[r.n]) {
@@ -6136,13 +6393,14 @@ struct Preprocessor {
         if (!own.empty()) own_inside[r.n] = own;
         if (!inside.empty()) used_inside[r.n] = std::move(inside);
         Vec<FileRead>& fr = file_reads[read_file[r.n]];
-        if (fr.size() < 32 && r.kept) fr.push_back({std::move(r.ctx), std::move(r.deps), r.n, std::move(own)});
+        if (fr.size() < 32 && r.kept) fr.push_back({std::move(r.ctx), r.n, std::move(own)});
+        if (free_open_reads.size() < 64 && r.dep_first.size() < 8192) free_open_reads.push_back(std::move(r));
     }
     bool sharing() const { return share && (!unit_langs || (*unit_langs)[unit]); }
     void end_sharing() {
         file_reads.clear(), read_deps.clear(), read_net.clear(), read_nested.clear(), reads_inside.clear(), read_guards.clear();
         read_order.clear();
-        used_from.clear(), used_at.clear(), used_inside.clear(), same_value.clear(), plain_in.clear();
+        used_from.clear(), used_at.clear(), used_inside.clear(), plain_in.clear();
     }
     void note_unit_reads() {
         UnorderedSet<u32> files(unit_files.begin(), unit_files.end());

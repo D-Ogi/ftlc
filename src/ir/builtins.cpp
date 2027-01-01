@@ -340,6 +340,7 @@ static bool lower_literal_strcmp(const Module& m, Function& f, Inst* c) {
     Block* b = c->block;
     usize k = b->index_of(c);
     Block* tail = f.new_block();
+    tail->scope = b->scope;
     tail->count = b->count;
     tail->set_insts(Vec<Inst*>(b->insts.begin() + k, b->insts.end()));
     for (Inst* i : tail->insts) i->block = tail;
@@ -358,6 +359,7 @@ static bool lower_literal_strcmp(const Module& m, Function& f, Inst* c) {
         ds.push_back(d);
         if (j + 1 < n) {
             Block* next = f.new_block();
+            next->scope = b->scope;
             ib.branch(d, tail, next);
             cur = next;
         } else {

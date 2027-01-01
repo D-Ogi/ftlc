@@ -18,12 +18,22 @@ template <class A, class T> concept __ftl_al_hooks = requires(A& a, T* p, const 
     requires(A& a, T* p) { a.construct(p, *p); } || requires(A& a, T* p) { a.construct(p, static_cast<T&&>(*p)); } ||
     requires(A& a, T* p) { a.construct(p); } || requires(A& a, T* p) { a.destroy(p); };
 template <class N> N* __ftl_nnew() {
+#if defined(_WIN64)
+  if constexpr (alignof(N) > 16) return static_cast<N*>(::operator new(sizeof(N), align_val_t(alignof(N))));
+  else return static_cast<N*>(::operator new(sizeof(N)));
+#else
   if constexpr (alignof(N) <= 16) return (N*)__ftl_node_take(sizeof(N));
   else return (N*)aligned_alloc(alignof(N), sizeof(N));
+#endif
 }
 template <class N> void __ftl_ndel(N* p) {
+#if defined(_WIN64)
+  if constexpr (alignof(N) > 16) ::operator delete(p, align_val_t(alignof(N)));
+  else ::operator delete(p);
+#else
   if constexpr (alignof(N) <= 16) __ftl_node_free((char*)p, sizeof(N));
   else ::free(p);
+#endif
 }
 template <class N> struct __ftl_nguard {
   N* n;
@@ -225,6 +235,467 @@ struct __ftl_std_alloc {
   __ftl_std_alloc() = default;
   template <class X> __ftl_std_alloc(const X&) {}
 };
+#if defined(_WIN64)
+struct __ftl_msvc_container_proxy {
+  const void* _Mycont = nullptr;
+  void* _Myfirstiter = nullptr;
+};
+template <class T, unsigned long B, bool C>
+struct __ftl_msvc_deque_iter {
+  const void* __cont = nullptr;
+  unsigned long __off = 0;
+  typedef T value_type;
+  typedef long difference_type;
+  typedef conditional_t<C, const T*, T*> pointer;
+  typedef conditional_t<C, const T&, T&> reference;
+  typedef random_access_iterator_tag iterator_category;
+  __ftl_msvc_deque_iter() noexcept : __cont(nullptr), __off(0) {}
+  __ftl_msvc_deque_iter(const void* c, unsigned long o) noexcept : __cont(c), __off(o) {}
+  template <bool C2> requires(C && !C2)
+  __ftl_msvc_deque_iter(const __ftl_msvc_deque_iter<T, B, C2>& o) noexcept : __cont(o.__cont), __off(o.__off) {}
+  pointer __ptr() const noexcept {
+    T** mp = *(T* const* const*)((const char*)__cont + 8);
+    unsigned long mc = *(const unsigned long*)((const char*)__cont + 16);
+    return mp[(__off / B) & (mc - 1)] + (__off % B);
+  }
+  reference operator*() const noexcept { return *__ptr(); }
+  pointer operator->() const noexcept { return __ptr(); }
+  reference operator[](long k) const noexcept { return *(*this + k); }
+  __ftl_msvc_deque_iter& operator++() noexcept { ++__off; return *this; }
+  __ftl_msvc_deque_iter operator++(int) noexcept { __ftl_msvc_deque_iter r = *this; ++__off; return r; }
+  __ftl_msvc_deque_iter& operator--() noexcept { --__off; return *this; }
+  __ftl_msvc_deque_iter operator--(int) noexcept { __ftl_msvc_deque_iter r = *this; --__off; return r; }
+  __ftl_msvc_deque_iter& operator+=(long k) noexcept { __off += (unsigned long)k; return *this; }
+  __ftl_msvc_deque_iter& operator-=(long k) noexcept { __off -= (unsigned long)k; return *this; }
+  __ftl_msvc_deque_iter operator+(long k) const noexcept { return __ftl_msvc_deque_iter(__cont, __off + (unsigned long)k); }
+  friend __ftl_msvc_deque_iter operator+(long k, const __ftl_msvc_deque_iter& it) noexcept { return it + k; }
+  __ftl_msvc_deque_iter operator-(long k) const noexcept { return __ftl_msvc_deque_iter(__cont, __off - (unsigned long)k); }
+  template <bool C2> long operator-(const __ftl_msvc_deque_iter<T, B, C2>& o) const noexcept { return (long)(__off - o.__off); }
+  template <bool C2> bool operator==(const __ftl_msvc_deque_iter<T, B, C2>& o) const noexcept { return __off == o.__off; }
+  template <bool C2> bool operator!=(const __ftl_msvc_deque_iter<T, B, C2>& o) const noexcept { return __off != o.__off; }
+  template <bool C2> bool operator<(const __ftl_msvc_deque_iter<T, B, C2>& o) const noexcept { return __off < o.__off; }
+  template <bool C2> bool operator>(const __ftl_msvc_deque_iter<T, B, C2>& o) const noexcept { return __off > o.__off; }
+  template <bool C2> bool operator<=(const __ftl_msvc_deque_iter<T, B, C2>& o) const noexcept { return __off <= o.__off; }
+  template <bool C2> bool operator>=(const __ftl_msvc_deque_iter<T, B, C2>& o) const noexcept { return __off >= o.__off; }
+  template <bool C2> strong_ordering operator<=>(const __ftl_msvc_deque_iter<T, B, C2>& o) const noexcept { return __off <=> o.__off; }
+};
+template <class T, class A = allocator<T>>
+class deque : public __ftl_seq_ops<deque<T, A>> {
+  using __ftl_lazy_members = void;
+  static constexpr bool __std = is_same_v<A, allocator<T>>;
+  using __ftl_relocatable = int;
+  using __ftl_member_swap = void;
+  static constexpr unsigned long B = sizeof(T) <= 1 ? 16 : sizeof(T) <= 2 ? 8 : sizeof(T) <= 4 ? 4 : sizeof(T) <= 8 ? 2 : 1;
+  __ftl_msvc_container_proxy* __proxy = nullptr;
+  T** m = nullptr;
+  unsigned long mcap = 0;
+  unsigned long __off = 0;
+  unsigned long __sz = 0;
+  __ftl_no_unique_address conditional_t<__std, __ftl_std_alloc, A> __a;
+  void __alloc_proxy() {
+    if constexpr (__std) {
+      __proxy = static_cast<__ftl_msvc_container_proxy*>(::operator new(sizeof(__ftl_msvc_container_proxy)));
+    } else {
+      __ftl_rebind<A, __ftl_msvc_container_proxy> pa(__a);
+      __proxy = allocator_traits<__ftl_rebind<A, __ftl_msvc_container_proxy>>::__alloc(pa, 1);
+    }
+    __proxy->_Mycont = this;
+    __proxy->_Myfirstiter = nullptr;
+  }
+  void __free_proxy() noexcept {
+    if (!__proxy) return;
+    __ftl_msvc_container_proxy* p = __proxy;
+    __proxy = nullptr;
+    if constexpr (__std) {
+      ::operator delete(p);
+    } else {
+      __ftl_rebind<A, __ftl_msvc_container_proxy> pa(__a);
+      allocator_traits<__ftl_rebind<A, __ftl_msvc_container_proxy>>::__dealloc(pa, p, 1);
+    }
+  }
+  T* __new_block() {
+    if constexpr (__std) {
+      if constexpr (alignof(T) > 16) return static_cast<T*>(::operator new(B * sizeof(T), align_val_t(alignof(T))));
+      else return static_cast<T*>(::operator new(B * sizeof(T)));
+    } else {
+      return allocator_traits<A>::__alloc(__a, B);
+    }
+  }
+  void __free_block(T* p) noexcept {
+    if constexpr (__std) {
+      if constexpr (alignof(T) > 16) ::operator delete(p, align_val_t(alignof(T)));
+      else ::operator delete(p);
+    } else {
+      allocator_traits<A>::__dealloc(__a, p, B);
+    }
+  }
+  T** __new_map(unsigned long n) {
+    if constexpr (__std) {
+      return static_cast<T**>(::operator new(n * sizeof(T*)));
+    } else {
+      __ftl_rebind<A, T*> ma(__a);
+      return allocator_traits<__ftl_rebind<A, T*>>::__alloc(ma, n);
+    }
+  }
+  void __free_map() noexcept {
+    if (!m) return;
+    if constexpr (__std) {
+      ::operator delete(m);
+    } else {
+      __ftl_rebind<A, T*> ma(__a);
+      allocator_traits<__ftl_rebind<A, T*>>::__dealloc(ma, m, mcap);
+    }
+  }
+  void __growmap(unsigned long cnt) {
+    unsigned long nc = mcap > 0 ? mcap : 1;
+    while (nc - mcap < cnt || nc < 8) nc *= 2;
+    unsigned long boff = __off / B;
+    T** nm = __new_map(nc);
+    unsigned long added = nc - mcap;
+    if (m) {
+      unsigned long tail = mcap - boff;
+      if (tail) memcpy((void*)(nm + boff), (const void*)(m + boff), tail * sizeof(T*));
+      if (boff <= added) {
+        if (boff) memcpy((void*)(nm + mcap), (const void*)m, boff * sizeof(T*));
+        if (boff) memset((void*)nm, 0, boff * sizeof(T*));
+        if (added > boff) memset((void*)(nm + mcap + boff), 0, (added - boff) * sizeof(T*));
+      } else {
+        memcpy((void*)(nm + mcap), (const void*)m, added * sizeof(T*));
+        unsigned long rem = boff - added;
+        memcpy((void*)nm, (const void*)(m + added), rem * sizeof(T*));
+        memset((void*)(nm + rem), 0, added * sizeof(T*));
+      }
+      __free_map();
+    } else {
+      memset((void*)nm, 0, nc * sizeof(T*));
+    }
+    m = nm;
+    mcap = nc;
+  }
+  T* __slot_at(unsigned long i) const noexcept {
+    unsigned long idx = __off + i;
+    return m[(idx / B) & (mcap - 1)] + (idx % B);
+  }
+  void __swap_state(deque& o) noexcept {
+    if (__proxy && o.__proxy) {
+      __proxy->_Mycont = &o;
+      o.__proxy->_Mycont = this;
+      __ftl_msvc_container_proxy* tp = __proxy; __proxy = o.__proxy; o.__proxy = tp;
+    }
+    T** tm = m; m = o.m; o.m = tm;
+    unsigned long tc = mcap; mcap = o.mcap; o.mcap = tc;
+    unsigned long to = __off; __off = o.__off; o.__off = to;
+    unsigned long ts = __sz; __sz = o.__sz; o.__sz = ts;
+  }
+  void __cap(unsigned long k) const {
+    if (k > max_size()) __ftl_str_length_fail("cannot create std::deque larger than max_size()");
+  }
+  void __rev(long a, long b) {
+    for (--b; a < b; a++, (void)b--) {
+      T t(static_cast<T&&>((*this)[a]));
+      (*this)[a] = static_cast<T&&>((*this)[b]);
+      (*this)[b] = static_cast<T&&>(t);
+    }
+  }
+ public:
+  typedef T value_type;
+  typedef unsigned long size_type;
+  typedef T& reference;
+  typedef const T& const_reference;
+  typedef T* pointer;
+  typedef const T* const_pointer;
+  typedef long difference_type;
+  typedef __ftl_msvc_deque_iter<T, B, false> iterator;
+  typedef __ftl_msvc_deque_iter<T, B, true> const_iterator;
+  typedef __ftl_rev_it<iterator> reverse_iterator;
+  typedef __ftl_rev_it<const_iterator> const_reverse_iterator;
+  typedef A allocator_type;
+  deque() { __alloc_proxy(); }
+  explicit deque(const A& a) : __a(a) { __alloc_proxy(); }
+  deque(const deque& o) requires(__std) : deque() {
+    for (unsigned long i = 0; i < o.__sz; ++i) push_back(*o.__slot_at(i));
+  }
+  deque(const deque& o) requires(!__std) : deque(o, allocator_traits<A>::select_on_container_copy_construction(o.__a)) {}
+  deque(const deque& o, const type_identity_t<A>& a) : deque(a) {
+    for (unsigned long i = 0; i < o.__sz; ++i) push_back(*o.__slot_at(i));
+  }
+  deque(deque&& o) : __a(static_cast<decltype(o.__a)&&>(o.__a)) {
+    __alloc_proxy();
+    __swap_state(o);
+  }
+  deque(deque&& o, const type_identity_t<A>& a) : deque(a) {
+    if constexpr (__std) __swap_state(o);
+    else if (__a == o.__a) __swap_state(o);
+    else {
+      for (unsigned long i = 0; i < o.__sz; ++i) push_back(static_cast<T&&>(*o.__slot_at(i)));
+      o.clear();
+    }
+  }
+  deque& operator=(const deque& o) {
+    if (this != &o) {
+      if constexpr (!__std && allocator_traits<A>::propagate_on_container_copy_assignment::value) {
+        if (!(__a == o.__a)) {
+          clear();
+          __free_proxy();
+          __a = o.__a;
+          __alloc_proxy();
+        } else {
+          __a = o.__a;
+        }
+      }
+      assign(o.begin(), o.end());
+    }
+    return *this;
+  }
+  deque& operator=(deque&& o) noexcept(__ftl_always_equal<__std, A>) {
+    if (this != &o) {
+      if constexpr (__std) {
+        clear();
+        __swap_state(o);
+      } else if (allocator_traits<A>::propagate_on_container_move_assignment::value || __a == o.__a) {
+        clear();
+        if constexpr (allocator_traits<A>::propagate_on_container_move_assignment::value) {
+          if (!(__a == o.__a)) {
+            __free_proxy();
+            __a = static_cast<A&&>(o.__a);
+            __alloc_proxy();
+          } else {
+            __a = static_cast<A&&>(o.__a);
+          }
+        }
+        __swap_state(o);
+      } else {
+        assign(make_move_iterator(o.begin()), make_move_iterator(o.end()));
+        o.clear();
+      }
+    }
+    return *this;
+  }
+  deque& operator=(initializer_list<T> il) { assign(il.begin(), il.end()); return *this; }
+  ~deque() {
+    clear();
+    __free_proxy();
+  }
+  explicit deque(unsigned long cnt) : deque() { __cap(cnt); for (unsigned long i = 0; i < cnt; ++i) emplace_back(); }
+  deque(unsigned long cnt, const T& v) : deque() { __cap(cnt); for (unsigned long i = 0; i < cnt; ++i) push_back(v); }
+  deque(initializer_list<T> il) : deque() { for (const T& x : il) push_back(x); }
+  template <class It> requires __ftl_iter_arg<It> deque(It f, It l) : deque() { for (; f != l; ++f) emplace_back(*f); }
+  template <class R> deque(from_range_t, R&& r) : deque() { append_range(r); }
+  explicit deque(unsigned long cnt, const A& a) : deque(a) { __cap(cnt); for (unsigned long i = 0; i < cnt; ++i) emplace_back(); }
+  deque(unsigned long cnt, const T& v, const A& a) : deque(a) { __cap(cnt); for (unsigned long i = 0; i < cnt; ++i) push_back(v); }
+  deque(initializer_list<T> il, const A& a) : deque(a) { for (const T& x : il) push_back(x); }
+  template <class It> requires __ftl_iter_arg<It> deque(It f, It l, const A& a) : deque(a) { for (; f != l; ++f) emplace_back(*f); }
+  template <class R> deque(from_range_t, R&& r, const A& a) : deque(a) { append_range(r); }
+  A get_allocator() const noexcept {
+    if constexpr (__std) return A();
+    else return __a;
+  }
+  void swap(deque& o) noexcept {
+    __swap_state(o);
+    if constexpr (!__std) __ftl_aswap(__a, o.__a);
+  }
+  void push_back(const T& x) { emplace_back(x); }
+  void push_back(T&& x) { emplace_back(static_cast<T&&>(x)); }
+  void push_front(const T& x) { emplace_front(x); }
+  void push_front(T&& x) { emplace_front(static_cast<T&&>(x)); }
+  template <class... X> T& emplace_back(X&&... a) {
+    if ((__off + __sz) % B == 0 && mcap <= (__sz + B) / B) __growmap(1);
+    __off &= mcap * B - 1;
+    unsigned long noff = __off + __sz;
+    unsigned long blk = (noff / B) & (mcap - 1);
+    if (!m[blk]) m[blk] = __new_block();
+    T* p = m[blk] + (noff % B);
+    if constexpr (__std) new (p) T(static_cast<X&&>(a)...);
+    else allocator_traits<A>::construct(__a, p, static_cast<X&&>(a)...);
+    ++__sz;
+    return *p;
+  }
+  template <class... X> T& emplace_front(X&&... a) {
+    if (__off % B == 0 && mcap <= (__sz + B) / B) __growmap(1);
+    __off &= mcap * B - 1;
+    unsigned long noff = __off != 0 ? __off : mcap * B;
+    unsigned long blk = ((noff - 1) / B) & (mcap - 1);
+    if (!m[blk]) m[blk] = __new_block();
+    T* p = m[blk] + ((noff - 1) % B);
+    if constexpr (__std) new (p) T(static_cast<X&&>(a)...);
+    else allocator_traits<A>::construct(__a, p, static_cast<X&&>(a)...);
+    __off = noff - 1;
+    ++__sz;
+    return *p;
+  }
+  void pop_back() {
+    unsigned long noff = __off + __sz - 1;
+    T* p = m[(noff / B) & (mcap - 1)] + (noff % B);
+    if constexpr (__std) p->~T();
+    else allocator_traits<A>::destroy(__a, p);
+    if (--__sz == 0) __off = 0;
+  }
+  void pop_front() {
+    T* p = m[(__off / B) & (mcap - 1)] + (__off % B);
+    if constexpr (__std) p->~T();
+    else allocator_traits<A>::destroy(__a, p);
+    if (--__sz == 0) __off = 0;
+    else ++__off;
+  }
+  T& front() { return *__slot_at(0); }
+  T& back() { return *__slot_at(__sz - 1); }
+  T& operator[](long i) { return *__slot_at((unsigned long)i); }
+  const T& front() const { return *__slot_at(0); }
+  const T& back() const { return *__slot_at(__sz - 1); }
+  const T& operator[](long i) const { return *__slot_at((unsigned long)i); }
+  const T& at(long i) const { return const_cast<deque*>(this)->at(i); }
+  T& at(long i) {
+    if ((unsigned long)i >= __sz) __ftl_oor_fail("deque::at", "", " (which is ", (unsigned long)i, ")>= this->size() (which is ", __sz);
+    return *__slot_at((unsigned long)i);
+  }
+  unsigned long size() const noexcept { return __sz; }
+  unsigned long max_size() const noexcept {
+    unsigned long s = sizeof(T) == 1 ? 0x7fffffffffffffffUL : ~0UL / sizeof(T);
+    if constexpr (!__std) return allocator_traits<A>::max_size(__a) < s ? allocator_traits<A>::max_size(__a) : s;
+    return s;
+  }
+  bool empty() const noexcept { return __sz == 0; }
+  void resize(unsigned long k) {
+    __cap(k);
+    while (__sz > k) pop_back();
+    while (__sz < k) emplace_back();
+  }
+  void resize(unsigned long k, const T& v) {
+    __cap(k);
+    while (__sz > k) pop_back();
+    while (__sz < k) push_back(v);
+  }
+  void shrink_to_fit() {}
+  void clear() noexcept {
+    while (__sz > 0) pop_back();
+    if (m) {
+      for (unsigned long i = 0; i < mcap; ++i)
+        if (m[i]) { __free_block(m[i]); m[i] = nullptr; }
+      __free_map();
+      m = nullptr;
+      mcap = 0;
+    }
+    __off = 0;
+  }
+  void assign(long cnt, const T& v) {
+    __cap((unsigned long)cnt);
+    clear();
+    for (long i = 0; i < cnt; ++i) push_back(v);
+  }
+  template <class It> requires __ftl_iter_arg<It> void assign(It f, It l) {
+    unsigned long k = 0;
+    for (; k < __sz && f != l; ++k, (void)++f) *__slot_at(k) = *f;
+    while (__sz > k) pop_back();
+    for (; f != l; ++f) emplace_back(*f);
+  }
+  void assign(initializer_list<T> il) { assign(il.begin(), il.end()); }
+  template <class R> void append_range(R&& r) {
+    auto e = __ftl_re(r);
+    for (auto i = __ftl_rb(r); i != e; ++i) emplace_back(*i);
+  }
+  template <class R> void prepend_range(R&& r) {
+    long k = 0;
+    auto e = __ftl_re(r);
+    for (auto i = __ftl_rb(r); i != e; ++i) emplace_front(*i), ++k;
+    __rev(0, k);
+  }
+  template <class R> void assign_range(R&& r) { clear(); append_range(r); }
+  iterator begin() noexcept { return iterator(this, __off); }
+  iterator end() noexcept { return iterator(this, __off + __sz); }
+  const_iterator begin() const noexcept { return const_iterator(this, __off); }
+  const_iterator end() const noexcept { return const_iterator(this, __off + __sz); }
+  const_iterator cbegin() const noexcept { return begin(); }
+  const_iterator cend() const noexcept { return end(); }
+  reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+  reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+  const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+  const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+  const_reverse_iterator crbegin() const noexcept { return rbegin(); }
+  const_reverse_iterator crend() const noexcept { return rend(); }
+  template <class... X> iterator emplace(const_iterator pos, X&&... a) {
+    long i = pos - begin(), n = (long)__sz;
+    if (i == 0) { emplace_front(static_cast<X&&>(a)...); return begin(); }
+    if (i == n) { emplace_back(static_cast<X&&>(a)...); return begin() + i; }
+    T tmp(static_cast<X&&>(a)...);
+    if (i < n / 2) {
+      push_front(static_cast<T&&>(front()));
+      for (long j = 1; j < i; ++j) (*this)[j] = static_cast<T&&>((*this)[j + 1]);
+    } else {
+      push_back(static_cast<T&&>(back()));
+      for (long j = n - 1; j > i; --j) (*this)[j] = static_cast<T&&>((*this)[j - 1]);
+    }
+    (*this)[i] = static_cast<T&&>(tmp);
+    return begin() + i;
+  }
+  iterator insert(const_iterator pos, const T& x) { return emplace(pos, x); }
+  iterator insert(const_iterator pos, T&& x) { return emplace(pos, static_cast<T&&>(x)); }
+  iterator insert(const_iterator pos, long cnt, const T& x) {
+    __cap((unsigned long)cnt);
+    long i = pos - begin(), n = (long)__sz;
+    if (cnt > 0) {
+      T v(x);
+      if (i < n / 2) {
+        for (long c = 0; c < cnt; ++c) push_front(v);
+        __rev(cnt, cnt + i);
+        __rev(0, cnt + i);
+      } else {
+        for (long c = 0; c < cnt; ++c) push_back(v);
+        if (i < n) { __rev(i, n); __rev(i, n + cnt); }
+      }
+    }
+    return begin() + i;
+  }
+  template <class It> requires __ftl_iter_arg<It> iterator insert(const_iterator pos, It f, It l) {
+    long i = pos - begin(), n = (long)__sz, k = 0;
+    if (i < n / 2) {
+      for (; f != l; ++f, (void)++k) push_front(*f);
+      __rev(k, k + i);
+      __rev(0, k + i);
+    } else {
+      for (; f != l; ++f, (void)++k) push_back(*f);
+      if (i < n) { __rev(i, n); __rev(n, n + k); __rev(i, n + k); }
+    }
+    return begin() + i;
+  }
+  iterator insert(const_iterator pos, initializer_list<T> il) { return insert(pos, il.begin(), il.end()); }
+  template <class R> iterator insert_range(const_iterator pos, R&& r) {
+    long i = pos - begin(), n = (long)__sz, k = 0;
+    auto e = __ftl_re(r);
+    if (i < n / 2) {
+      for (auto it = __ftl_rb(r); it != e; ++it) emplace_front(*it), ++k;
+      __rev(k, k + i);
+      __rev(0, k + i);
+    } else {
+      for (auto it = __ftl_rb(r); it != e; ++it) emplace_back(*it), ++k;
+      if (i < n) { __rev(i, n); __rev(n, n + k); __rev(i, n + k); }
+    }
+    return begin() + i;
+  }
+  iterator erase(const_iterator pos) {
+    long i = pos - begin(), n = (long)__sz;
+    if (i < n / 2) {
+      for (long j = i; j > 0; --j) (*this)[j] = static_cast<T&&>((*this)[j - 1]);
+      pop_front();
+    } else {
+      for (long j = i; j + 1 < n; ++j) (*this)[j] = static_cast<T&&>((*this)[j + 1]);
+      pop_back();
+    }
+    return begin() + i;
+  }
+  iterator erase(const_iterator f, const_iterator l) {
+    long i = f - begin(), k = l - f, n = (long)__sz;
+    if (k <= 0) return begin() + i;
+    if (i < n - i - k) {
+      for (long j = i - 1; j >= 0; --j) (*this)[j + k] = static_cast<T&&>((*this)[j]);
+      for (long c = 0; c < k; ++c) pop_front();
+    } else {
+      for (long j = i; j + k < n; ++j) (*this)[j] = static_cast<T&&>((*this)[j + k]);
+      for (long c = 0; c < k; ++c) pop_back();
+    }
+    return begin() + i;
+  }
+};
+#else
 template <class T, class A = allocator<T>>
 class deque : public __ftl_seq_ops<deque<T, A>> {
   using __ftl_lazy_members = void;
@@ -913,6 +1384,7 @@ class deque : public __ftl_seq_ops<deque<T, A>> {
     return begin() + i;
   }
 };
+#endif
 //@expand
 #define __FTL_SEQ_GUIDES(C)                                                                                          \
 template <class It> requires __ftl_iter_arg<It> C(It, It) -> C<remove_cvref_t<decltype(*declval<It>())>>;            \
@@ -928,9 +1400,15 @@ __FTL_SEQ_GUIDES(deque)
 //@section list
 template <class T>
 struct __ftl_lnode {
+#if defined(_WIN64)
+  __ftl_lnode* next;
+  __ftl_lnode* prev;
+  T v;
+#else
   T v;
   __ftl_lnode* prev;
   __ftl_lnode* next;
+#endif
 };
 template <class T, bool C = false>
 struct __ftl_list_iter {
@@ -978,11 +1456,18 @@ class list : public __ftl_seq_ops<list<T, A>> {
   using __NT = allocator_traits<__NA>;
   __ftl_lnode<T>* s = nullptr;
   long n = 0;
+#if !defined(_WIN64)
   __ftl_no_unique_address conditional_t<__std, __ftl_no_tag, void*> __spare{};
+#endif
   __ftl_no_unique_address __NA __a;
   void init() {
     if (!s) {
+#if defined(_WIN64)
+      if constexpr (__std) s = __ftl_nnew<__ftl_lnode<T>>();
+      else s = __NT::__alloc(__a, 1);
+#else
       s = __ftl_nnew<__ftl_lnode<T>>();
+#endif
       s->prev = s;
       s->next = s;
     }
@@ -1009,8 +1494,13 @@ class list : public __ftl_seq_ops<list<T, A>> {
   typedef long difference_type;
   typedef typename allocator_traits<A>::pointer pointer;
   typedef typename allocator_traits<A>::const_pointer const_pointer;
+#if defined(_WIN64)
+  list() { init(); }
+  explicit list(const A& a) : __a(a) { init(); }
+#else
   list() noexcept(is_nothrow_default_constructible_v<A>) {}
   explicit list(const A& a) noexcept : __a(a) {}
+#endif
   list(initializer_list<T> il, const A& a = A()) : list(a) {
     for (const T& x : il) push_back(x);
   }
@@ -1044,10 +1534,18 @@ class list : public __ftl_seq_ops<list<T, A>> {
     assign(o.begin(), o.end());
     return *this;
   }
+#if defined(_WIN64)
+  list(list&& o) : __a(static_cast<__NA&&>(o.__a)) {
+    init();
+    std::swap(s, o.s);
+    std::swap(n, o.n);
+  }
+#else
   list(list&& o) noexcept(is_nothrow_move_constructible_v<A>) : s(o.s), n(o.n), __a(static_cast<__NA&&>(o.__a)) {
     o.s = nullptr;
     o.n = 0;
   }
+#endif
   list(list&& o, const type_identity_t<A>& a) : list(a) {
     if (__a == o.__a) {
       std::swap(s, o.s);
@@ -1079,22 +1577,23 @@ class list : public __ftl_seq_ops<list<T, A>> {
     if constexpr (!__std) __ftl_aswap(__a, o.__a);
   }
   unsigned long max_size() const { return __NT::max_size(__a); }
-  template <class... X> T* __make(X&&... a) {
+  template <class... X> __ftl_lnode<T>* __make(X&&... a) {
     if constexpr (!__std) {
       __ftl_anode_guard<__NT, __NA, __ftl_lnode<T>> g{__a, __NT::__alloc(__a, 1)};
-      __NT::construct(__a, &g.n->v, static_cast<X&&>(a)...);
-      T* e = &g.n->v;
+      __NT::construct(__a, std::addressof(g.n->v), static_cast<X&&>(a)...);
+      __ftl_lnode<T>* nd = g.n;
       g.n = nullptr;
-      return e;
+      return nd;
     } else {
-      void* nd = __ftl_nnew<__ftl_lnode<T>>();
+      __ftl_lnode<T>* nd = __ftl_nnew<__ftl_lnode<T>>();
       if constexpr (is_nothrow_constructible_v<T, X&&...>) {
-        return new (nd) T(static_cast<X&&>(a)...);
+        new (std::addressof(nd->v)) T(static_cast<X&&>(a)...);
+        return nd;
       } else {
-        __ftl_nguard<__ftl_lnode<T>> g{(__ftl_lnode<T>*)nd};
-        T* e = new (nd) T(static_cast<X&&>(a)...);
+        __ftl_nguard<__ftl_lnode<T>> g{nd};
+        new (std::addressof(nd->v)) T(static_cast<X&&>(a)...);
         g.n = nullptr;
-        return e;
+        return nd;
       }
     }
   }
@@ -1160,9 +1659,8 @@ class list : public __ftl_seq_ops<list<T, A>> {
   }
   iterator insert(const_iterator pos, T&& v) { return __link(pos, __make(static_cast<T&&>(v))); }
   iterator insert(const_iterator pos, const T& v) { return __link(pos, __make(v)); }
-  iterator __link(const_iterator pos, T* ev) {
+  iterator __link(const_iterator pos, __ftl_lnode<T>* nd) {
     init();
-    __ftl_lnode<T>* nd = (__ftl_lnode<T>*)ev;
     nd->next = pos.p;
     nd->prev = pos.p->prev;
     pos.p->prev->next = nd;
@@ -1180,7 +1678,14 @@ class list : public __ftl_seq_ops<list<T, A>> {
   }
   ~list() {
     clear();
-    if (s) __ftl_ndel<__ftl_lnode<T>>(s);
+    if (s) {
+#if defined(_WIN64)
+      if constexpr (__std) __ftl_ndel<__ftl_lnode<T>>(s);
+      else __NT::__dealloc(__a, s, 1);
+#else
+      __ftl_ndel<__ftl_lnode<T>>(s);
+#endif
+    }
     s = nullptr;
   }
   void push_back(const T& v) { insert(end(), v); }

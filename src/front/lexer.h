@@ -41,22 +41,22 @@ enum class Tok : u8 {
     X(__attribute__, 0) X(__auto_type, S) X(__base, 0) X(__bf16, SE) X(bind, 0) X(_BitInt, S) X(catch, 0)        \
     X(_Complex, S) X(__complex__, S) X(complex, S) X(concept, 0) X(const_cast, 0) X(consteval, S)     \
     X(contract_assert, T) X(handle_contract_violation, 0) X(post, 0) X(pre, 0) \
-    X(constinit, S) X(copyable_function, SE) X(decltype, SE) X(delete, E) X(dynamic_cast, 0) X(explicit, S)        \
-    X(final, 0) X(_Float128, SE) X(__float128, SE) X(_Float16, SE) X(_Float32, SE) X(_Float32x, SE) X(_Float64, SE)  \
+    X(constinit, S) X(copyable_function, SE) X(decltype, SE) X(delete, E) X(dynamic_cast, 0) X(__except, 0) X(explicit, S) \
+    X(final, 0) X(__finally, 0) X(_Float128, SE) X(__float128, SE) X(_Float16, SE) X(__fp16, SE) X(_Float32, SE) X(_Float32x, SE) X(_Float64, SE)  \
     X(_Float64x, SE) X(friend, S) X(__ftl_ld, 0) X(__ftl_f128, 0) X(__ftl_f16, 0) X(__ftl_bf16, 0)                     \
     X(__ftl_cleanup, S) X(__ftl_cplx, 0) X(__ftl_cplxf, 0) X(__ftl_cplxf128, 0) X(__ftl_cplxf16, 0)     \
     X(__ftl_cplxbf16, 0) X(__ftl_gvec, 0)                    \
     X(__ftl_gvec_size, S) X(__ftl_i128, 0) X(__ftl_mode, S) X(__ftl_no_unique_address, 0)       \
-    X(__ftl_packed, S) X(__ftl_packed_field, S) X(__ftl_u128, 0)           \
+    X(__ftl_packed, S) X(__ftl_packed_field, S) X(__ftl_u128, 0) X(__ftl_win_long, F) X(__ftl_win_ulong, F) \
     X(__ftl_vector_size, S) X(function, SE) X(get, 0) X(hooks, 0) X(__imag__, 0) X(_Imaginary, S)   \
     X(__int128, SE) X(__int128_t, SE) X(int16_t, F) X(int32_t, F) X(int64_t, F)        \
     X(int8_t, F) X(ios, E) X(ios_base, E)       \
-    X(move_only_function, SE) X(mutable, S) X(new, E) X(_Noreturn, S) X(npos, 0) X(numbers, E)        \
+    X(__make_integer_seq, S) X(move_only_function, SE) X(mutable, S) X(new, E) X(_Noreturn, S) X(npos, 0) X(numbers, E)        \
     X(operator, E) X(override, 0) X(partial_ordering, S) X(private, 0) X(protected, 0) X(ptrdiff_t, F)             \
     X(public, 0) X(ranges, E) X(__real__, 0) X(reinterpret_cast, 0) X(requires, E) X(__restrict, S)    \
     X(size_t, F) X(_Static_assert, T) X(static_assert, T) X(static_cast, 0) X(std, 0) X(strong_ordering, S)        \
-    X(this, 0) X(__thread, S) X(_Thread_local, S) X(thread_local, S) X(throw, E) X(to, 0) X(try, T) X(__typeof, S) \
-    X(__typeof__, S) X(typeof, S) X(typeof_unqual, S) X(__uint128_t, SE) X(uint16_t, F) X(uint32_t, F)             \
+    X(this, 0) X(__thread, S) X(_Thread_local, S) X(thread_local, S) X(throw, E) X(to, 0) X(__try, T) X(try, T) X(__typeof, S) \
+    X(__typeof__, S) X(typeof, S) X(typeof_unqual, S) X(__type_pack_element, S) X(__uint128_t, SE) X(uint16_t, F) X(uint32_t, F)             \
     X(uint64_t, F) X(uint8_t, F) X(__underlying_type, S) X(__remove_cv, S) X(__remove_reference, S) X(__remove_cvref, S) X(__remove_pointer, S) X(union, S) X(value, 0) X(views, E) X(virtual, S)         \
     X(__volatile__, 0) X(weak_ordering, S) K(dtor, "~") K(operator_call, "operator()") K(assign, "operator=")
 enum : u8 { NameSpec = 2, NameExpr = 4, NameStmt = 8, NameFixedInt = 16, NameBuiltin = 32, NameBuiltinKnown = 64 };
@@ -157,7 +157,7 @@ inline bool global_std_name(const Token& t) { return t.kind == Tok::Ident && (t.
 inline StringView global_std_text(const Token& t) {
     return !global_std_name(t) ? "" : t.suffix & SufGlobalGap ? ":: " : "::";
 }
-inline constexpr Tok finish_checked[] = {Tok::PPNumber, Tok::StrLit, Tok::CharLit, Tok::KwTemplate, Tok::PluginLit};
+inline constexpr Tok finish_checked[] = {Tok::PPNumber, Tok::StrLit, Tok::CharLit, Tok::KwTemplate, Tok::KwBool2, Tok::PluginLit};
 
 inline constexpr StringView exc_unit_text = "throw try co_await co_yield co_return contract_assert pre post "
                                             "exception_ptr current_exception rethrow_exception make_exception_ptr "
@@ -220,6 +220,7 @@ struct LexResult {
         u32 init_prio = 0;
         u32 alias = 0;
         u32 section = 0;
+        u32 abi_tag = 0;
         u32 format = 0;
         u32 msg = 0;
         u32 init_fn[2] = {};
@@ -235,6 +236,8 @@ struct LexResult {
     };
     Vec<HostAttr> host_attrs;
     UnorderedSet<u64> weak_vars;
+    Vec<String> pragma_libs;
+    Vec<String> pragma_linker;
     struct LazySpan {
         const char* begin;
         u32 len, line, col;
@@ -355,6 +358,11 @@ struct LexOptions {
     bool optimize = false;
     bool optimize_size = false;
     bool cxx26 = false;
+    i64 cxx_std = 0;
+    bool coff = false;
+    bool short_wchar = false;
+    bool no_stdincxx = false;
+    u32 new_align = 16;
     bool hardened = false;
     bool spellings = false;
     bool plugin_trace = false;

@@ -97,6 +97,14 @@ static bool plain_int_literal(StringView sp, Token& t) {
     for (; i < n; ++i) {
         char c = sp[i] | 32;
         if (c == 'u') suffix |= SufUnsigned;
+#if defined(FTL_ABI_WIN64)
+        else if (c == 'i') {
+            StringView rest = sp.substr(i + 1);
+            if (rest == "64") { suffix |= SufLong | SufLongLong; break; }
+            if (rest == "32" || rest == "16" || rest == "8") break;
+            return false;
+        }
+#endif
         else if (c == 'l') suffix |= (suffix & SufLong) ? SufLong | SufLongLong : SufLong;
         else return false;
     }
@@ -107,9 +115,11 @@ static bool plain_int_literal(StringView sp, Token& t) {
 }
 
 static void finish_tokens(
-    Vec<Token>& toks, LexResult& out, usize base, bool check_bad, const Pair<const u32*, usize>* marks = nullptr
+    Vec<Token>& toks, LexResult& out, usize base, bool check_bad, const Pair<const u32*, usize>* marks = nullptr,
+    Vec<u32>* unit_marks = nullptr, u8 unit_words = 0
 ) {
     static const u32 sym_pragma = static_name("_Pragma");
+    static const u32 sym_ms_pragma = static_name("__pragma");
     usize w = base, r = base;
     bool spill = false;
     Vec<Token> res;
@@ -218,7 +228,7 @@ static void finish_tokens(
         res.push_back(x);
     };
     auto passes = [](const Token& t) {
-        return !finish_kinds[u8(t.kind)] || (t.kind == Tok::Ident && t.sym != sym_pragma);
+        return !finish_kinds[u8(t.kind)] || (t.kind == Tok::Ident && t.sym != sym_pragma && t.sym != sym_ms_pragma);
     };
 #ifdef FTL_CHECKED
     for (usize k = r, m = 0; marks && k < toks.size(); ++k) {
@@ -227,7 +237,12 @@ static void finish_tokens(
         if (!marked && !passes(toks[k])) fatal(toks[k].loc(), "internal: finish_tokens is not told of a token");
     }
 #endif
-    usize next_mark = 0;
+    usize next_mark = 0, um = 0, um_w = 0;
+    Vec<u32> extra_marks;
+    auto note_lbrack_join = [&] {
+        if (unit_marks && !spill && w > base && toks[w - 1].kind == Tok::LBrack)
+            extra_marks.push_back(u32(w - 1));
+    };
     auto next_check = [&](usize e, usize n) {
         if (marks) {
             while (next_mark < marks->second && marks->first[next_mark] < e) ++next_mark;
@@ -243,18 +258,88 @@ static void finish_tokens(
                 res.push_back(toks[r]);
             } else {
                 usize e = next_check(r + 1, toks.size());
+                if (unit_marks) {
+                    while (um < unit_marks->size() && (*unit_marks)[um] < r) ++um;
+                    u32 shift = u32(r - w);
+                    while (um < unit_marks->size() && (*unit_marks)[um] < e)
+                        (*unit_marks)[um_w++] = (*unit_marks)[um++] - shift;
+                }
                 if (w != r) std::memmove(&toks[w], &toks[r], (e - r) * sizeof(Token));
                 w += e - r;
                 r = e - 1;
             }
             continue;
         }
+        if (k == Tok::KwBool2) {
+            Token t = toks[r];
+            if (lex_options.cxx) t.kind = Tok::Ident, t.sym = S_kw_Bool2;
+            put(t);
+            continue;
+        }
         if (k == Tok::PluginLit) {
             if (toks[r].line_start && r + 1 < toks.size()) toks[r + 1].line_start = true;
             report_literal(out, toks[r]);
+            note_lbrack_join();
             continue;
         }
         if (k == Tok::Ident) {
+#if defined(FTL_ABI_WIN64)
+            if (toks[r].sym == sym_ms_pragma && r + 1 < toks.size() && toks[r + 1].kind == Tok::LParen) {
+                usize j = r + 1;
+                for (int d = 0; j < toks.size(); ++j) {
+                    if (toks[j].kind == Tok::LParen) ++d;
+                    else if (toks[j].kind == Tok::RParen && --d == 0) break;
+                }
+                if (j < toks.size()) {
+                    if (toks[r].line_start && j + 1 < toks.size()) toks[j + 1].line_start = true;
+                    if (r + 2 < j && toks[r + 2].kind == Tok::Ident && interner().name(toks[r + 2].sym) == "pack") {
+                        if (exchange(pack_unit_ended, false)) pack = 0, pack_stack.clear();
+                        int op = 0;
+                        bool any_arg = false;
+                        for (usize q = r + 3; q < j; ++q) {
+                            if (toks[q].kind == Tok::LParen || toks[q].kind == Tok::RParen || toks[q].kind == Tok::Comma) continue;
+                            any_arg = true;
+                            if (toks[q].kind == Tok::Ident) {
+                                StringView a = interner().name(toks[q].sym);
+                                bool first = op == 0;
+                                op = op ? op : a == "push" ? 1 : a == "pop" ? 2 : 3;
+                                if (first && op == 1) pack_stack.push_back({pack, ""});
+                                else if (first && op == 2) {
+                                    if (!pack_stack.empty()) pack = pack_stack.back().first, pack_stack.pop_back();
+                                } else if (op == 1 && !a.empty()) pack_stack.back().second = String(a);
+                                else if (op == 2 && !a.empty()) {
+                                    usize n = pack_stack.size();
+                                    while (n > 0 && pack_stack[n - 1].second != a) --n;
+                                    if (n > 0) pack = pack_stack[n - 1].first, pack_stack.resize(n - 1);
+                                }
+                            } else if (toks[q].kind == Tok::IntLit || toks[q].kind == Tok::PPNumber) {
+                                if (toks[q].kind == Tok::IntLit) pack = u8(toks[q].ival);
+                                else pack = u8(std::strtoul(out.strings[toks[q].str].c_str(), nullptr, 0));
+                            }
+                        }
+                        if (!any_arg) pack = 0;
+                        for (usize kk = j + 1; kk < toks.size(); ++kk) {
+                            const Token& x = toks[kk];
+                            if (x.kind == Tok::Ident && ((x.sym == sym_pragma && kk + 2 < toks.size()
+                                    && toks[kk + 2].kind == Tok::StrLit && out.strings[toks[kk + 2].str].starts_with("pack"))
+                                || (x.sym == sym_ms_pragma && kk + 2 < toks.size() && toks[kk + 2].kind == Tok::Ident
+                                    && interner().name(toks[kk + 2].sym) == "pack")))
+                                break;
+                            if (x.kind == Tok::Ident && x.sym == sym_tu_end) {
+                                pack_unit_ended = true;
+                                break;
+                            }
+                            if (x.kind == Tok::KwStruct || x.kind == Tok::KwClass
+                                || (x.kind == Tok::Ident && x.sym == S_union))
+                                toks[kk].suffix = pack;
+                        }
+                    }
+                    r = j;
+                    note_lbrack_join();
+                    continue;
+                }
+            }
+#endif
             if (toks[r].sym == sym_pragma && r + 3 < toks.size() && toks[r + 1].kind == Tok::LParen
                 && toks[r + 2].kind == Tok::StrLit && toks[r + 3].kind == Tok::RParen) {
                 if (toks[r].line_start && r + 4 < toks.size()) toks[r + 4].line_start = true;
@@ -318,6 +403,7 @@ static void finish_tokens(
                     toks[r + 4].suffix = u8(min(n, u32{255}));
                 }
                 r += 3;
+                note_lbrack_join();
                 continue;
             }
             put(toks[r]);
@@ -381,6 +467,18 @@ static void finish_tokens(
     }
     toks.resize(w);
     toks.insert(toks.end(), res.begin(), res.end());
+    if (unit_marks && !spill) {
+        unit_marks->resize(um_w);
+        if (!extra_marks.empty()) {
+            unit_marks->insert(unit_marks->end(), extra_marks.begin(), extra_marks.end());
+            sort(*unit_marks);
+            unit_marks->erase(std::unique(unit_marks->begin(), unit_marks->end()), unit_marks->end());
+        }
+        out.marks.begin = base;
+        out.marks.end = w;
+        out.marks.words = unit_words;
+        out.marks.at = std::move(*unit_marks);
+    }
 }
 
 static const char* splice_before(const char* nl, const char* lo) {
@@ -945,14 +1043,19 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
     std::unique_ptr<u32, FreeMarks> marks;
     Pair<const u32*, usize> marked{};
     bool have_marks = false;
+    Vec<u32> unit_marks;
+    u8 unit_words = 0;
+    bool have_unit_marks = false;
     if (has_directives) {
         auto lexed_strings = u32(out.strings.size());
-        Preprocessor pp(in, out.tokens, out);
+        Unique<Preprocessor> pp_own = std::make_unique<Preprocessor>(in, out.tokens, out);
+        Preprocessor& pp = *pp_own;
         if (in.size() >= 8192) {
             usize room = in.size() + in.size() / 2;
             marks.reset(static_cast<u32*>(std::malloc(room * sizeof(u32))));
             pp.marks = pp.mark_end = marks.get(), pp.noted = base;
             pp.mark_cap = marks ? marks.get() + room : nullptr;
+            pp.unit_marks.reserve(in.size() / 32);
         }
         if (lex_options.unit_langs && !lazy_bodies) pp.start_units(lex_options.unit_langs);
         pp.strict_directives = !lazy_bodies;
@@ -961,6 +1064,8 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
         pp.run();
         if (pp.apart) marks.reset(pp.marks);
         if (pp.marks) marked = {pp.marks, usize(pp.mark_end - pp.marks)}, have_marks = true;
+        if (pp.marks && !pp.apart && !lazy_bodies && pp.use_filter)
+            unit_marks = std::move(pp.unit_marks), unit_words = pp.unit_words, have_unit_marks = true;
         if (ProgramFiles* pf = pp.program_files) {
             stable_sort(out.line_marks,
                              [](const LexResult::LineMark& a, const LexResult::LineMark& b) { return a.from < b.from; });
@@ -980,13 +1085,15 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
             out.exc_coro_words = pp.exc_lib_body || out.exc_coro_words % 2 == 0 ? 2 : 3;
         if (lazy_bodies) out.lazy_macros = pp.table;
         if (out.preprocessed) out.final_macros = pp.table;
+        if (skip_teardown && !lazy_bodies && in.size() >= 8192) static_cast<void>(pp_own.release());
     } else {
         out.tokens.insert(out.tokens.end(), in.p, in.p + in.size());
     }
     if (out.providers && lex_options.cxx && (interner().find("__import") >= 0 || interner().find("__import_type") >= 0))
-        out.providers(out.providers_arg, out, base), have_marks = false;
+        out.providers(out.providers_arg, out, base), have_marks = false, have_unit_marks = false;
     if (out.preprocessed && out.preprocessed(out.preprocessed_arg, out, base)) return;
-    finish_tokens(out.tokens, out, base, true, have_marks ? &marked : nullptr);
+    finish_tokens(out.tokens, out, base, true, have_marks ? &marked : nullptr,
+                  have_unit_marks ? &unit_marks : nullptr, unit_words);
     if (keep_raw) {
         out.user_raw = in.p, out.user_raw_n = in.size();
         if (store.empty()) out.user_raw_owner = std::make_shared<Vec<Token>>(std::move(raw));

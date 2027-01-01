@@ -111,7 +111,10 @@ Expr* Parser::as_string_operand(
         Var* il = new_temp(e->ty, loc);
         Expr* set = bin(ExprKind::Assign, il->ty, var_ref(il, loc), e);
         Expr* d = member(var_ref(il, loc), 0, char_ptr_type);
-        return comma(set, rt_call(raw_fn, {dst, d, member(var_ref(il, loc), 8, long_type)}, loc));
+        Expr* n = init_list_two_ptrs(e->ty)
+            ? binary(ExprKind::Sub, member(var_ref(il, loc), 8, char_ptr_type), member(var_ref(il, loc), 0, char_ptr_type), loc)
+            : member(var_ref(il, loc), 8, long_type);
+        return comma(set, rt_call(raw_fn, {dst, d, n}, loc));
     }
     if (Expr* c = string_arg(e, copy_init, loc); c != e)
         return as_string_operand(c, raw_fn, str_fn, char_fn, cstr_fn, dst, loc);
@@ -512,12 +515,21 @@ Expr* Parser::str_select(Expr* s, Expr* heap, Expr* local) {
 
 Expr* Parser::str_data(Expr* s) {
     Type* pt = cxx() && obj_const(s) ? ptr(Types::qual(char_type, Type::cv_const)) : char_ptr_type;
+#if defined(FTL_ABI_WIN64)
+    Expr* is_heap = bin(ExprKind::Gt, cmp_type(), member(s, str_off(HookId::str_cap), long_type), int_lit(15, long_type));
+    return select(pt, is_heap, cast(member(s, str_off(HookId::str_data), char_ptr_type), pt), cast(addr_of(s), pt), s->loc);
+#else
     Expr* heap = member(s, str_off(HookId::str_data), char_ptr_type);
     return cast(str_select(s, cast(heap, long_type), cast(addr_of(s), long_type)), pt);
+#endif
 }
 
 Expr* Parser::str_size(Expr* s) {
+#if defined(FTL_ABI_WIN64)
+    return cast(member(s, str_off(HookId::str_size), long_type), ulong_type);
+#else
     return cast(str_select(s, member(s, str_off(HookId::str_size), long_type), str_flag(s)), ulong_type);
+#endif
 }
 
 Expr* Parser::bind_owning(Expr* s, Expr** pre) {
@@ -1568,7 +1580,9 @@ Expr* Parser::vector_assign(Expr* l, Expr* r) {
         Expr* set = bin(ExprKind::Assign, il->ty, var_ref(il, r->loc), r);
         Type* pt = ptr(Types::qual(et, Type::cv_const));
         Expr* b = member(var_ref(il, r->loc), 0, pt);
-        Expr* e = binary(ExprKind::Add, member(var_ref(il, r->loc), 0, pt), member(var_ref(il, r->loc), 8, long_type), r->loc);
+        Expr* e = init_list_two_ptrs(r->ty)
+            ? member(var_ref(il, r->loc), 8, pt)
+            : binary(ExprKind::Add, member(var_ref(il, r->loc), 0, pt), member(var_ref(il, r->loc), 8, long_type), r->loc);
         return comma(comma(set, lib_call(HookId::lib_range_assign, {l, b, e}, r->loc)), l);
     }
     if (r->ty->is_class())
@@ -2234,6 +2248,7 @@ bool Parser::static_format(const String& fmt, usize nargs) {
 }
 
 Expr* Parser::sprintf_call(Vec<Expr*>& args, SrcLoc loc, StringView name) {
+    if (lex_options.coff) return nullptr;
     usize fmt_at = name == "snprintf" ? 2 : 1;
     if (args.size() <= fmt_at || args[fmt_at]->kind != ExprKind::Str) return nullptr;
     const String& fmt = lx_.strings[args[fmt_at]->ival];
@@ -2633,9 +2648,11 @@ Expr* Parser::c_atomic(StringView name, SrcLoc loc) {
     else if (op == "__sync_val_compare_and_swap") kind = CasOld;
     else if (op == "atomic_flag_test_and_set" || op == "__atomic_test_and_set") kind = TestAndSet;
     else if (op == "atomic_flag_clear" || op == "__atomic_clear") kind = Clear;
-    else if (op == "atomic_thread_fence" || op == "__atomic_thread_fence" || op == "__sync_synchronize")
+    else if (op == "atomic_thread_fence" || op == "__atomic_thread_fence" || op == "__c11_atomic_thread_fence"
+             || op == "__sync_synchronize")
         kind = ThreadFence;
-    else if (op == "atomic_signal_fence" || op == "__atomic_signal_fence") kind = SignalFence;
+    else if (op == "atomic_signal_fence" || op == "__atomic_signal_fence" || op == "__c11_atomic_signal_fence")
+        kind = SignalFence;
     else if (op == "atomic_is_lock_free" || op == "__atomic_is_lock_free" || op == "__atomic_always_lock_free")
         kind = LockFree;
     else if (op == "kill_dependency" || op == "ATOMIC_VAR_INIT") kind = Identity;
@@ -2684,6 +2701,7 @@ Expr* Parser::c_atomic(StringView name, SrcLoc loc) {
             else if (!const_eval(cast(size, long_type), &n)) n = 1;
         }
         bool yes = op == "__atomic_always_lock_free" ? n == 1 || n == 2 || n == 4 || n == 8 : n <= 8;
+        if (op == "__atomic_always_lock_free") return int_lit(yes, bool_type, loc);
         Expr* seq = nullptr;
         for (Expr* x : a) seq = comma(seq, cast(x, void_type));
         return comma(seq, int_lit(yes, bool_type, loc));
@@ -3758,12 +3776,12 @@ Expr* Parser::finish_move(Expr* x, const MoveSyntax& syntax, SrcLoc loc) {
 
 bool Parser::builtin_call_name(StringView name) {
     static constexpr StringView exact[] = {
-        "ATOMIC_VAR_INIT", "CMPLX", "CMPLXF", "CMPLXF128", "CMPLXL", "_Generic", "__ftl_assert_off", "__ftl_own_swap", "abs", "alloca", "assert",
+        "ATOMIC_VAR_INIT", "CMPLX", "CMPLXF", "CMPLXF128", "CMPLXL", "_BitScanForward", "_BitScanForward64", "_BitScanReverse", "_BitScanReverse64", "_Generic", "__analysis_assume", "__assume", "__debugbreak", "__ftl_assert_off", "__ftl_own_swap", "__noop", "abs", "alloca", "assert",
         "cimag", "cimagf", "cimagl", "conj", "conjf", "conjl", "creal", "crealf", "creall", "fabs", "fmax", "fmin", "format", "format_to", "format_to_n", "formatted_size", "kill_dependency", "labs",
         "llabs", "offsetof", "print", "printf", "println", "scanf", "sqrt", "stable_sort", "unreachable", "va_arg",
         "va_copy", "va_end", "va_start"
     };
-    for (StringView p : {"__builtin_", "__atomic_", "__sync_", "__is_", "__has_", "atomic_", "ckd_", "stdc_"})
+    for (StringView p : {"__builtin_", "__atomic_", "__c11_atomic_", "__sync_", "__is_", "__has_", "atomic_", "ckd_", "stdc_"})
         if (name.starts_with(p)) return true;
     return std::binary_search(std::begin(exact), std::end(exact), name);
 }
@@ -3774,7 +3792,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         if (e && e->kind == EntryKind::Template) return !in_runtime() || static_cast<TemplateDef*>(e->p)->runtime;
         if (!e || e->kind != EntryKind::Func || in_runtime()) return false;
         const Func* f = static_cast<Func*>(e->p);
-        if (f->extern_c && !f->body && !f->next_overload) return false;
+        if ((f->extern_c || name.starts_with("_BitScan")) && !f->body && !f->next_overload) return false;
         return !f->runtime;
     };
     u32 sym = peek().sym;
@@ -3796,6 +3814,58 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
     };
     if (peek(1).kind == Tok::LParen && (name.starts_with("__builtin_") || name == "alloca"))
         if (Expr* e = gcc_builtin(name, loc)) return e;
+#if defined(FTL_ABI_WIN64)
+    if ((name == "__assume" || name == "__analysis_assume") && peek(1).kind == Tok::LParen) {
+        next();
+        skip_parens();
+        return cast(int_lit(0, int_type, loc), void_type);
+    }
+    if (name == "__debugbreak" && peek(1).kind == Tok::LParen) {
+        next();
+        skip_parens();
+        return cast(asm_expr(AsmOp::Trap, 0, {}, loc), void_type);
+    }
+    if (name == "__noop" && peek(1).kind == Tok::LParen) {
+        next();
+        skip_parens();
+        return int_lit(0, int_type, loc);
+    }
+#endif
+    if ((name == "_BitScanForward" || name == "_BitScanForward64"
+         || name == "_BitScanReverse" || name == "_BitScanReverse64")
+        && peek(1).kind == Tok::LParen) {
+        bool is64 = name.ends_with("64");
+        bool is_fwd = name[8] == 'F';
+        auto a = call_args();
+        Expr* dst = rvalue(arg_at(a, 0));
+        Expr* val = rvalue(arg_at(a, 1));
+        Type* ut = is64 ? ulong_type : uint_type;
+        Var* pt = new_temp(dst->ty, loc);
+        Var* vt = new_temp(ut, loc);
+        Expr* init = comma(assign(var_ref(pt, loc), dst), assign(var_ref(vt, loc), cast(val, ut)));
+        Expr* nz = bin(ExprKind::Ne, cmp_type(), var_ref(vt, loc), int_lit(0, ut, loc));
+        Expr* raw = call(rt(is_fwd ? "__builtin_ctzll" : "__builtin_clzll"), {cast(var_ref(vt, loc), ulong_type)}, loc);
+        Expr* idx = is_fwd ? raw : bin(ExprKind::Sub, int_type, int_lit(63, int_type, loc), raw);
+        Type* elem = pt->ty->is_ptr() ? pt->ty->base : uint_type;
+        Expr* store = assign(un(ExprKind::Deref, elem, var_ref(pt, loc)), cast(idx, elem));
+        Expr* res = select(uchar_type, nz, comma(store, int_lit(1, uchar_type, loc)), int_lit(0, uchar_type, loc), loc);
+        return comma(init, res);
+    }
+    if (name == "__builtin_char_memchr" && peek(1).kind == Tok::LParen) {
+        auto a = call_args();
+        Expr* s = rvalue(arg_at(a, 0));
+        Expr* c = cast(rvalue(arg_at(a, 1)), int_type);
+        Expr* n = cast(rvalue(arg_at(a, 2)), ulong_type);
+        Func* mf = nullptr;
+        u32 ms = interner().intern("memchr");
+        if (const Entry* me = lookup_q(qual_std, ms); me && me->kind == EntryKind::Func)
+            mf = static_cast<Func*>(me->p);
+        if (!mf) mf = runtime_func("memchr");
+        if (!mf) mf = rt("memchr");
+        Type* p0 = !mf->ty->params.empty() ? mf->ty->params[0] : ptr(Types::qual(void_type, Type::cv_const));
+        Type* cchar_ptr = ptr(Types::qual(char_type, Type::cv_const));
+        return cast(call_func(mf, {cast(s, p0), c, n}, loc), cchar_ptr);
+    }
     if (name == "__builtin_syscall") {
         auto a = call_args();
         Expr* e = mk(ExprKind::Syscall, long_type, loc);
@@ -3877,11 +3947,54 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
                 : is(Tok::RParen) || is(Tok::RBrack) || is(Tok::RBrace)    ? -1
                                                                            : 0;
         expect(Tok::RParen);
+#if defined(FTL_ABI_WIN64)
+        if (!fn_ || !fn_->ty || !fn_->ty->variadic) fatal(loc, "va_start used outside a variadic function");
+        if (!fn_->va) {
+            i64 fixed = i64(fn_->params.size());
+            Expr* fp = cast(asm_expr(AsmOp::FrameAddr, 0, {}, loc), ptr(char_type));
+            Expr* va_ptr = binary(ExprKind::Add, fp, int_lit(16 + fixed * 8, long_type), loc);
+            return cast(assign(ap, cast(va_ptr, ap->ty)), void_type);
+        }
+#else
+        if (lex_options.coff && fn_ && fn_->ty && fn_->ty->variadic && !fn_->va && sysv_va_tag_) {
+            u32 gp_used = 0, fp_used = 0, stack_slots = 0;
+            for (const Var* pv : fn_->params) {
+                Type* pt = pv->ty;
+                bool is_fp = pt->is_float();
+                if (is_fp) {
+                    if (fp_used < 8) ++fp_used;
+                    else ++stack_slots;
+                } else {
+                    if (gp_used < 6) ++gp_used;
+                    else ++stack_slots;
+                }
+            }
+            Var* vp = new_temp(ptr(sysv_va_tag_), loc);
+            Expr* init_vp = assign(var_ref(vp, loc), cast(decay(ap), ptr(sysv_va_tag_)));
+            Expr* tag = deref(var_ref(vp, loc), loc);
+            Expr* fp = cast(asm_expr(AsmOp::FrameAddr, 0, {}, loc), ptr(char_type));
+            Expr* ovf = binary(ExprKind::Add, fp, int_lit(16 + i64(stack_slots) * 8, long_type), loc);
+            Expr* rsa = cast(asm_expr(AsmOp::VaSaveArea, 0, {}, loc), ptr(char_type));
+            Expr* seq = init_vp;
+            seq = comma(seq, assign(member(tag, 0, uint_type), int_lit(i64(gp_used * 8), uint_type, loc)));
+            seq = comma(seq, assign(member(tag, 4, uint_type), int_lit(i64(48 + fp_used * 16), uint_type, loc)));
+            seq = comma(seq, assign(member(tag, 8, ptr(char_type)), ovf));
+            seq = comma(seq, assign(member(tag, 16, ptr(char_type)), rsa));
+            return cast(seq, void_type);
+        }
         if (!fn_ || !fn_->va) fatal(loc, "va_start used outside a variadic function");
+#endif
         return cast(assign(ap, var_ref(fn_->va, loc)), void_type);
     }
     if (name == "va_copy" || name == "__builtin_va_copy") {
         auto a = call_args();
+#if !defined(FTL_ABI_WIN64)
+        if (lex_options.coff && sysv_va_tag_) {
+            Expr* dst = deref(cast(decay(arg_at(a, 0)), ptr(sysv_va_tag_)), loc);
+            Expr* src = deref(cast(decay(arg_at(a, 1)), ptr(sysv_va_tag_)), loc);
+            return cast(assign(dst, src), void_type);
+        }
+#endif
         return cast(assign(arg_at(a, 0), arg_at(a, 1)), void_type);
     }
     if (name == "va_end" || name == "__builtin_va_end") {
@@ -3896,6 +4009,47 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         Type* t = type_name();
         expect(Tok::RParen);
         if (t->kind == TypeKind::Void) fatal(loc, "second argument to 'va_arg' is of incomplete type 'void'");
+#if !defined(FTL_ABI_WIN64)
+        if (lex_options.coff && sysv_va_tag_) {
+            Var* vp = new_temp(ptr(sysv_va_tag_), loc);
+            Var* addr = new_temp(ptr(char_type), loc);
+            Expr* tag = deref(var_ref(vp, loc), loc);
+            Expr* seq = assign(var_ref(vp, loc), cast(decay(ap), ptr(sysv_va_tag_)));
+            bool is_fp = t->is_float();
+            if (is_fp) {
+                Expr* off_ref = member(tag, 4, uint_type);
+                Expr* in_reg = bin(ExprKind::Le, int_type, off_ref, int_lit(160, uint_type, loc));
+                Expr* take_reg = comma(
+                    assign(var_ref(addr, loc), binary(ExprKind::Add, member(tag, 16, ptr(char_type)), cast(off_ref, long_type), loc)),
+                    assign(member(tag, 4, uint_type), binary(ExprKind::Add, off_ref, int_lit(16, uint_type, loc), loc)));
+                Expr* ovf_ref = member(tag, 8, ptr(char_type));
+                Expr* take_ovf = comma(
+                    assign(var_ref(addr, loc), ovf_ref),
+                    assign(member(tag, 8, ptr(char_type)), binary(ExprKind::Add, ovf_ref, int_lit(8, long_type, loc), loc)));
+                seq = comma(seq, cond_of({void_type, in_reg, cast(take_reg, void_type), cast(take_ovf, void_type)}, loc));
+                Expr* val = pun(deref(cast(var_ref(addr, loc), ptr(double_type)), loc));
+                return comma(seq, t->size == 4 ? cast(val, t) : val);
+            } else if (t->size <= 8 && !t->is_aggregate()) {
+                Expr* off_ref = member(tag, 0, uint_type);
+                Expr* in_reg = bin(ExprKind::Le, int_type, off_ref, int_lit(40, uint_type, loc));
+                Expr* take_reg = comma(
+                    assign(var_ref(addr, loc), binary(ExprKind::Add, member(tag, 16, ptr(char_type)), cast(off_ref, long_type), loc)),
+                    assign(member(tag, 0, uint_type), binary(ExprKind::Add, off_ref, int_lit(8, uint_type, loc), loc)));
+                Expr* ovf_ref = member(tag, 8, ptr(char_type));
+                Expr* take_ovf = comma(
+                    assign(var_ref(addr, loc), ovf_ref),
+                    assign(member(tag, 8, ptr(char_type)), binary(ExprKind::Add, ovf_ref, int_lit(8, long_type, loc), loc)));
+                seq = comma(seq, cond_of({void_type, in_reg, cast(take_reg, void_type), cast(take_ovf, void_type)}, loc));
+                return comma(seq, pun(deref(cast(var_ref(addr, loc), ptr(t)), loc)));
+            } else {
+                i64 step = max<i64>(8, (i64(t->size) + 7) & ~7LL);
+                Expr* ovf_ref = member(tag, 8, ptr(char_type));
+                seq = comma(seq, assign(var_ref(addr, loc), ovf_ref));
+                seq = comma(seq, assign(member(tag, 8, ptr(char_type)), binary(ExprKind::Add, ovf_ref, int_lit(step, long_type, loc), loc)));
+                return comma(seq, pun(deref(cast(var_ref(addr, loc), ptr(t)), loc)));
+            }
+        }
+#endif
         bool two = (is_sf(t) && t->size == 16) || is_i128(t);
         i64 step = two ? 16 : 8;
         if (!cxx() && t->is_struct() && t->size > 8) step = (t->size + 7) / 8 * 8;
@@ -3915,6 +4069,16 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         if (cxx() && t->is_class() && !(t->is_struct() && t->size <= 8))
             return deref(deref(cast(p, ptr(ptr(t))), loc), loc);
         return pun(deref(cast(p, ptr(t)), loc));
+    }
+    if (name == "__builtin_addressof" && peek(1).kind == Tok::LParen) {
+        auto a = call_args();
+        if (a.size() != 1) fatal(loc, "__builtin_addressof expects 1 argument");
+        return addr_of(a[0]);
+    }
+    if (name == "__builtin_launder" && peek(1).kind == Tok::LParen) {
+        auto a = call_args();
+        if (a.size() != 1) fatal(loc, "__builtin_launder expects 1 argument");
+        return rvalue(a[0]);
     }
     if (name == "__builtin_bit_cast" && peek(1).kind == Tok::LParen) {
         next();
@@ -4190,9 +4354,9 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
     }
     if (!cxx() && name.starts_with("stdc_") && peek(1).kind == Tok::LParen)
         if (Expr* e = c_stdbit(name, loc)) return e;
-    if ((!cxx()
-         && (name.starts_with("atomic_") || name.starts_with("__atomic_") || name.starts_with("__sync_")
-             || name == "kill_dependency"))
+    if (((!cxx() && (name.starts_with("atomic_") || name == "kill_dependency"))
+         || ((name.starts_with("__atomic_") || name.starts_with("__c11_atomic_") || name.starts_with("__sync_"))
+             && (!cxx() || !lookup(sym))))
         || name == "ATOMIC_VAR_INIT")
         if (Expr* e = c_atomic(name, loc)) return e;
     if ((!cxx() && (name == "CMPLX" || name == "CMPLXF" || name == "CMPLXL" || name == "CMPLXF128"))
@@ -4331,7 +4495,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
                        loc);
         return cast(c, void_type);
     }
-    if (name == "printf") {
+    if (!lex_options.coff && name == "printf") {
         auto a = call_args();
         return printf_call(a, loc);
     }
@@ -4398,7 +4562,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
                          : binary(ExprKind::Sub, int_lit(0, int_type), x, loc);
         return comma(pre, cond_of({t, neg, cast(minus, t), x}, loc));
     }
-    if (name == "stable_sort" && cxx()) {
+    if (name == "stable_sort" && cxx() && !lex_options.no_stdincxx) {
         auto a = call_args();
         return algorithm_call(name, a, loc);
     }

@@ -369,7 +369,11 @@ class Promoter {
             if (grows_call(x) && !passed && tb == TbaaHdr && !x->ops.empty()) {
                 auto [pa, oa] = base_offset(a);
                 auto [px, ox] = base_offset(x->ops[0]);
+#if defined(FTL_ABI_WIN64)
+                if (pa == px && (oa + i64(w) <= ox || ox + 32 <= oa)) return false;
+#else
                 if (pa == px && (oa + i64(w) <= ox || ox + 24 <= oa)) return false;
+#endif
             }
             if (ai.escapes(ca)) return true;
             return passed;
@@ -421,6 +425,9 @@ class Promoter {
 
     Block* merged_preheader(Block* h, const Vec<Block*>& outside) {
         Block* ph = f_.new_block();
+        u32 sc = h->scope;
+        for (Block* o : outside) sc = f_.lca_scope(sc, o->scope);
+        ph->scope = sc;
         IRBuilder b(f_, ph);
         auto entry = [&](usize k) { return contains(outside, h->preds[k]); };
         for (Inst* phi : h->phis()) {
@@ -528,6 +535,7 @@ class Promoter {
                 Block* e = x->succs[si];
                 if (is_in(e)) continue;
                 Block* nbk = f_.new_block();
+                nbk->scope = f_.lca_scope(x->scope, e->scope);
                 nbk->preds = {x};
                 nbk->succs = {e};
                 x->succs.set(si, nbk);

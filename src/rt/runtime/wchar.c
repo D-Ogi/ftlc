@@ -1,7 +1,7 @@
 // MIT License, see LICENSE
 // Copyright (c) 2026 Rysana, Inc.
 
-#if defined(__x86_64__)
+#if defined(__x86_64__) && !defined(_WIN64)
 unsigned long __ftl_wscan(const int* s, int c, int d, unsigned long n);
 unsigned long __ftl_wcopy(int* d, const int* s, unsigned long n);
 long __ftl_wcsdiff16(const int* a, const int* b);
@@ -39,14 +39,15 @@ int wcscmp(const int* a, const int* b) {
 #else
 unsigned long wcslen(const int* s) { unsigned long n = 0; while (s[n]) n++; return n; }
 unsigned long wcsnlen(const int* s, unsigned long m) { unsigned long n = 0; while (n < m && s[n]) n++; return n; }
-int* wcschr(const int* s, int c) { for (;; s++) { if (*s == c) return (int*)s; if (!*s) return 0; } }
+int* wcschr(const int* s, int c) { const wchar_t* p = (const wchar_t*)s; for (;; p++) { if (*p == (wchar_t)c) return (int*)p; if (!*p) return 0; } }
 int* wmemchr(const int* s, int c, unsigned long n) {
 #if defined(__aarch64__)
   const unsigned* e = (const unsigned*)s + n;
   const unsigned* p = __ftl_find_u32((const unsigned*)s, e, (unsigned)c);
   return p == e ? 0 : (int*)p;
 #endif
-  for (unsigned long i = 0; i < n; i++) if (s[i] == c) return (int*)(s + i);
+  const wchar_t* p = (const wchar_t*)s;
+  for (unsigned long i = 0; i < n; i++) if (p[i] == (wchar_t)c) return (int*)(p + i);
   return 0;
 }
 int* wcscpy(int* d, const int* s) { long i = 0; while ((d[i] = s[i])) i++; return d; }
@@ -55,8 +56,21 @@ int wcscmp(const int* a, const int* b) { while (*a && *a == *b) { a++; b++; } re
 #endif
 int* wcscat(int* d, const int* s) { wcscpy(d + wcslen(d), s); return d; }
 int wcsncmp(const int* a, const int* b, unsigned long n) { for (; n; n--, a++, b++) { if (*a != *b) return (wchar_t)*a < (wchar_t)*b ? -1 : 1; if (!*a) return 0; } return 0; }
-int* wcsrchr(const int* s, int c) { const int* r = 0; for (;; s++) { if (*s == c) r = s; if (!*s) return (int*)r; } }
+int* wcsrchr(const int* s, int c) { const wchar_t* p = (const wchar_t*)s; const wchar_t* r = 0; for (;; p++) { if (*p == (wchar_t)c) r = p; if (!*p) return (int*)r; } }
 int* wcsstr(const int* h, const int* n) {
+#if defined(_WIN64)
+  const wchar_t* ph = (const wchar_t*)h;
+  const wchar_t* pn = (const wchar_t*)n;
+  unsigned long m = 0;
+  while (pn[m]) m++;
+  if (!m) return (int*)ph;
+  for (; *ph; ph++) {
+    unsigned long i = 0;
+    while (i < m && ph[i] == pn[i]) i++;
+    if (i == m) return (int*)ph;
+  }
+  return 0;
+#else
   long m = (long)wcslen(n), b = m * 4, w = m > 64 ? m : 64;
   if (!m) return (int*)h;
   while (!((const char*)n)[b - 1]) b--;
@@ -68,9 +82,10 @@ int* wcsstr(const int* h, const int* n) {
     h += w + 1;
     if (w < (1L << 20)) w *= 2;
   }
+#endif
 }
-int* wmemset(int* d, int c, unsigned long n) { for (unsigned long i = 0; i < n; i++) d[i] = c; return d; }
-int* wmemcpy(int* d, const int* s, unsigned long n) { return (int*)memcpy(d, s, n * 4); }
+int* wmemset(int* d, int c, unsigned long n) { wchar_t* p = (wchar_t*)d; for (unsigned long i = 0; i < n; i++) p[i] = (wchar_t)c; return d; }
+int* wmemcpy(int* d, const int* s, unsigned long n) { return (int*)memcpy(d, s, n * sizeof(wchar_t)); }
 static int __ftl_wide(wint_t c, wint_t lo) { return __ftl_utf8_loc && c >= lo && (int)c >= 0; }
 int iswalpha(wint_t c) { return (c | 32) - 'a' < 26 || __ftl_wide(c, 0xc0); }
 int iswdigit(wint_t c) { return c - '0' < 10; }
@@ -563,10 +578,17 @@ int* wcsdup(const int* s) {
   return d;
 }
 int wmemcmp(const int* a, const int* b, unsigned long n) {
+#if defined(_WIN64)
+  const wchar_t* pa = (const wchar_t*)a;
+  const wchar_t* pb = (const wchar_t*)b;
+  for (unsigned long i = 0; i < n; i++) if (pa[i] != pb[i]) return pa[i] < pb[i] ? -1 : 1;
+  return 0;
+#else
   unsigned long i = (unsigned long)__ftl_mismatch((const char*)a, (const char*)b, (long)n * 4) / 4;
   return i == n ? 0 : (wchar_t)a[i] < (wchar_t)b[i] ? -1 : 1;
+#endif
 }
-int* wmemmove(int* d, const int* s, unsigned long n) { memmove(d, s, n * 4); return d; }
+int* wmemmove(int* d, const int* s, unsigned long n) { memmove(d, s, n * sizeof(wchar_t)); return d; }
 int* wmempcpy(int* d, const int* s, unsigned long n) { return wmemcpy(d, s, n) + n; }
 int* wcpcpy(int* d, const int* s) { return wcscpy(d, s) + wcslen(s); }
 int* wcpncpy(int* d, const int* s, unsigned long n) { return wcsncpy(d, s, n) + wcsnlen(s, n); }

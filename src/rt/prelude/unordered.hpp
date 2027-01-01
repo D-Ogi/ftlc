@@ -2,6 +2,36 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 //@section unordered_map unordered_set functional thread optional string_view string filesystem experimental/propagate_const bitset typeindex vector memory variant system_error coroutine
+#if defined(_WIN64)
+inline unsigned long __ftl_msvc_fnv1a(const unsigned char* p, unsigned long n) noexcept {
+  unsigned long h = 14695981039346656037ULL;
+  for (unsigned long i = 0; i < n; ++i) {
+    h ^= (unsigned long)p[i];
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+template <class T> requires(is_integral_v<T> || is_enum_v<T> || is_same_v<T, __int128> || is_same_v<T, unsigned __int128>)
+unsigned long __ftl_hash(T v) noexcept { return __ftl_msvc_fnv1a((const unsigned char*)&v, sizeof(T)); }
+template <class T> unsigned long __ftl_hash(T* p) noexcept { return __ftl_msvc_fnv1a((const unsigned char*)&p, sizeof(p)); }
+template <class T> requires is_null_pointer_v<T> unsigned long __ftl_hash(T) noexcept {
+  void* p = nullptr;
+  return __ftl_msvc_fnv1a((const unsigned char*)&p, sizeof(p));
+}
+inline unsigned long __ftl_hash_bytes(const char* p, long len) noexcept {
+  return __ftl_msvc_fnv1a((const unsigned char*)p, (unsigned long)len);
+}
+template <class T> requires is_same_v<T, string>
+unsigned long __ftl_hash(const T& s) noexcept { return __ftl_msvc_fnv1a((const unsigned char*)s.data(), (unsigned long)s.size()); }
+template <class T> requires(is_same_v<T, bool>) unsigned long __ftl_hash(const vector<T>& v) {
+  return __ftl_hash_bytes((const char*)v.data(), (long)v.size());
+}
+template <class T> requires(is_floating_point_v<T> && !is_same_v<T, long double>)
+unsigned long __ftl_hash(T v) noexcept {
+  T x = (v == 0) ? (T)0 : v;
+  return __ftl_msvc_fnv1a((const unsigned char*)&x, sizeof(T));
+}
+#else
 template <class T> requires(is_integral_v<T> || is_enum_v<T> || is_same_v<T, __int128> || is_same_v<T, unsigned __int128>)
 unsigned long __ftl_hash(T v) { return (unsigned long)v; }
 template <class T> unsigned long __ftl_hash(T* p) { return (unsigned long)p; }
@@ -58,6 +88,7 @@ unsigned long __ftl_hash(T v) {
   if (v == 0) return 0;
   return __ftl_hash_bytes((const char*)&v, sizeof(T));
 }
+#endif
 template <class T> requires is_same_v<T, long double> unsigned long __ftl_hash(T v) {
   constexpr bool x87 = sizeof(T) == 16 && (T)1 + (T)0x1p-64L == (T)1;
   constexpr long used = x87 ? 10 : (long)sizeof(T);

@@ -544,7 +544,7 @@ void WriteSummaries::solve() {
         bool any = own[fi].pure_calls;
         for (u32 si = own[fi].first_site, se = si + own[fi].sites; si < se && !any; ++si) {
             const Function* g = sites_of[fi / chunk][si].g;
-            any = sites_of[fi / chunk][si].block && !g->writes_other && !g->written_params && g->loops && !g->reg_ret
+            any = sites_of[fi / chunk][si].block && !g->writes_other && !g->written_params && g->loops && !has_call_hi_ret(g)
                 && g->ret_ty != Ty::None;
         }
         if (any) hoist_candidates->push_back(m.funcs[fi]);

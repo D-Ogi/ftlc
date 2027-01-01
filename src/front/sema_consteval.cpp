@@ -1040,6 +1040,11 @@ struct ConstEval {
     }
     bool relocate(Var* v, u32 b) {
         for (const Var::Reloc& r : v->crelocs()) {
+            if (lex_options.coff && r.target_fn) {
+                i64 fid = p->func_id(r.target_fn, p->visible_func_type(r.target_fn));
+                put_ptr(data(b) + r.offset, fid);
+                continue;
+            }
             if (r.string_index < 0 && (!r.target || (r.target == v && !v->global))) return fail(), false;
             i64 s = reloc_value(r);
             if (!ok) return false;
@@ -1853,13 +1858,13 @@ struct ConstEval {
     };
     enum Nat : u8 {
         NatUnknown, NatPlain, NatOther, NatTrap, NatMalloc, NatNew, NatCalloc, NatFree, NatFenv, NatDivlu, NatUsable, NatRealloc,
-        NatCopy, NatMemset, NatStrlen, NatMemchr, NatMemcmp, NatMismatch, NatMemeq, NatFindAny, NatRfindAny, NatFindSwar,
-        NatIsConst, NatFnptr, NatU128,
+        NatCopy, NatMemset, NatStrlen, NatWcslen, NatWmemchr, NatWmemcmp, NatMemchr, NatMemcmp, NatMismatch, NatMemeq, NatFindAny,
+        NatRfindAny, NatFindSwar, NatIsConst, NatFnptr, NatU128,
         NatMk = NatU128, NatFrom, NatAdd, NatSub, NatMul, NatAnd, NatOr, NatXor, NatNot, NatNeg, NatShl, NatLshr, NatAshr,
         NatUdiv, NatUrem, NatSdiv, NatSrem, NatUcmp, NatScmp, NatToF64, NatToF32, NatFromF64,
     };
     [[gnu::noinline]] static Nat native_kind(StringView n) {
-        if (n.empty() || StringView("_mcfrsio").find(n[0]) == StringView::npos) return NatPlain;
+        if (n.empty() || StringView("_mcfrsiow").find(n[0]) == StringView::npos) return NatPlain;
         if (n.starts_with("__ftl_fnptr_call<")) return NatFnptr;
         if (n.starts_with("__ftl_u128_")) {
             //@names-reported
@@ -1878,7 +1883,8 @@ struct ConstEval {
             {"__ftl_free_later", NatFree}, {"operator delete", NatFree}, {"operator delete[]", NatFree}, {"fegetround", NatFenv},
             {"fegetexcept", NatFenv}, {"feraiseexcept", NatFenv}, {"__ftl_divlu", NatDivlu}, {"__ftl_str_usable", NatUsable},
             {"malloc_usable_size", NatUsable}, {"realloc", NatRealloc}, {"memcpy", NatCopy}, {"memmove", NatCopy},
-            {"memset", NatMemset}, {"strlen", NatStrlen}, {"memchr", NatMemchr}, {"__ftl_memchr_long", NatMemchr},
+            {"memset", NatMemset}, {"strlen", NatStrlen}, {"wcslen", NatWcslen}, {"wmemchr", NatWmemchr}, {"wmemcmp", NatWmemcmp},
+            {"memchr", NatMemchr}, {"__ftl_memchr_long", NatMemchr},
             {"memcmp", NatMemcmp}, {"__ftl_mismatch32", NatMismatch}, {"__ftl_mismatch16", NatMismatch}, {"__ftl_memeq32", NatMemeq},
             {"__ftl_find_any32", NatFindAny}, {"__ftl_rfind_any32", NatRfindAny}, {"__ftl_find_swar", NatFindSwar},
             {"__builtin_is_constant_evaluated", NatIsConst}};
@@ -2083,6 +2089,39 @@ struct ConstEval {
             for (int c; (c = byte(v[0] + i)); ++i)
                 if (c < 0) return false;
             *out = i;
+            return true;
+        }
+        if (k == NatWcslen && v.size() == 1) {
+            Type* wt = Types::wchar_type;
+            i64 ws = wt->size, i = 0;
+            for (;; ++i) {
+                i64 c = load(v[0] + i * ws, wt);
+                if (!ok) return false;
+                if (c == 0) break;
+            }
+            *out = i;
+            return true;
+        }
+        if (k == NatWmemchr && v.size() == 3) {
+            Type* wt = Types::wchar_type;
+            i64 ws = wt->size;
+            *out = 0;
+            for (i64 i = 0; i < v[2]; ++i) {
+                i64 c = load(v[0] + i * ws, wt);
+                if (!ok) return false;
+                if (c == v[1]) return *out = v[0] + i * ws, true;
+            }
+            return true;
+        }
+        if (k == NatWmemcmp && v.size() == 3) {
+            Type* wt = Types::wchar_type;
+            i64 ws = wt->size;
+            for (i64 i = 0; i < v[2]; ++i) {
+                i64 a = load(v[0] + i * ws, wt), b = load(v[1] + i * ws, wt);
+                if (!ok) return false;
+                if (a != b) return *out = a < b ? -1 : 1, true;
+            }
+            *out = 0;
             return true;
         }
         if (k == NatMemchr && v.size() == 3) {
@@ -2417,8 +2456,11 @@ struct ConstEval {
     }
 
     static bool replaced_alloc(const Func* f) {
-        return f->constexpr_kind == 1 && !f->cls && f->runtime == false
-            && (interner().name(f->name) == "operator new" || interner().name(f->name) == "operator delete");
+        if (f->constexpr_kind != 1 || f->cls) return false;
+        StringView n = interner().name(f->name);
+        if (!f->runtime && (n == "operator new" || n == "operator delete")) return true;
+        return n == "strlen" || n == "memcmp" || n == "memchr"
+            || n == "wcslen" || n == "wmemcmp" || n == "wmemchr";
     }
     i64 call(Expr* e) {
         Func* f = e->fn;
@@ -2976,13 +3018,59 @@ bool Parser::image_relocs(ConstEval& ev, u32 b, Type* t, Var* self, const Vec<u3
                 std::memcpy(img.data() + off, &id, 4);
                 continue;
             }
-        off &= ~(null_only_offset | union_offset);
+        bool is_fn_ptr = (off & fn_offset) != 0;
+        off &= ~(null_only_offset | union_offset | fn_offset);
         if (off + target_ptr_size > img.size()) return false;
         ptr = ConstEval::get_ptr(img.data() + off);
         if (!ptr) continue;
         if (null_only) return false;
-        if (in_union && ConstEval::blk_of(ptr) >= ev.mem.size()) continue;
         u64 blk = ConstEval::blk_of(ptr);
+        if (lex_options.coff && is_fn_ptr) {
+            if (blk >= ev.mem.size()) {
+                if (ptr >= first_func_id && usize(ptr - first_func_id) < func_by_id_.size()) {
+                    if (in_union) return false;
+                    Func* fn = same_entity(func_by_id_[usize(ptr - first_func_id)]);
+                    use(fn);
+                    Var::Reloc r{off, -1, nullptr, 0, fn};
+                    relocs.push_back(r);
+                    std::memset(img.data() + off, 0, target_ptr_size);
+                    continue;
+                }
+                if (in_union) continue;
+                return false;
+            }
+            Func* fn = nullptr;
+            for (auto& [fid, fb] : ev.fn_blocks)
+                if (fb == blk && fid >= first_func_id && usize(fid - first_func_id) < func_by_id_.size()) {
+                    fn = same_entity(func_by_id_[usize(fid - first_func_id)]);
+                    break;
+                }
+            if (fn) {
+                use(fn);
+                Var::Reloc r{off, -1, nullptr, 0, fn};
+                relocs.push_back(r);
+                std::memset(img.data() + off, 0, target_ptr_size);
+                continue;
+            }
+            if (in_union) continue;
+            return false;
+        }
+        if (in_union && blk >= ev.mem.size()) continue;
+        if (blk < ev.mem.size() && !ev.fn_blocks.empty()) {
+            Func* fn = nullptr;
+            for (auto& [fid, fb] : ev.fn_blocks)
+                if (fb == blk && fid >= first_func_id && usize(fid - first_func_id) < func_by_id_.size()) {
+                    fn = same_entity(func_by_id_[usize(fid - first_func_id)]);
+                    break;
+                }
+            if (fn) {
+                use(fn);
+                Var::Reloc r{off, -1, nullptr, 0, fn};
+                relocs.push_back(r);
+                std::memset(img.data() + off, 0, target_ptr_size);
+                continue;
+            }
+        }
         if (!indexed) {
             indexed = true;
             for (auto& [si, sb] : ev.strs)
@@ -3020,6 +3108,10 @@ bool Parser::pointer_offsets(Type* t, u32 base, Vec<u32>& out) {
                 return t->size % 8 == 0;
             }
             if (!t->sd || (t->sd->polymorphic && !t->sd->vbases.empty())) return false;
+            if (lex_options.coff && t->sd->polymorphic) {
+                u32 voff = base + t->sd->cid_offset;
+                if (std::find(out.begin(), out.end(), voff) == out.end()) out.push_back(voff);
+            }
             for (const Field& f : t->sd->fields) {
                 usize n = out.size();
                 if (!pointer_offsets(f.ty, base + f.offset, out)) return false;
@@ -3032,7 +3124,7 @@ bool Parser::pointer_offsets(Type* t, u32 base, Vec<u32>& out) {
         case TypeKind::Ptr:
         case TypeKind::Ref:
             if (t->base->kind != TypeKind::Func) out.push_back(base);
-            else if constexpr (target_ptr_size == 4) out.push_back(base | fn_offset);
+            else if (lex_options.coff || target_ptr_size == 4) out.push_back(base | fn_offset);
             return true;
         case TypeKind::String:
             for (u32 k = 0; k < t->size / 8; ++k) out.push_back((base + 8 * k) | null_only_offset);
@@ -3046,12 +3138,13 @@ bool Parser::plain_data(Type* t) {
         case TypeKind::Array: return plain_data(t->base);
         case TypeKind::Struct:
             if (!t->sd) return false;
+            if (lex_options.coff && t->sd->polymorphic) return false;
             for (const Field& f : t->sd->fields)
                 if (!plain_data(f.ty)) return false;
             for (const BaseSpec& b : t->sd->bases)
                 if (!plain_data(b.ty)) return false;
             return !t->sd->polymorphic || t->sd->vbases.empty();
-        default: return t->is_arith() || (t->kind == TypeKind::Ptr && t->base->kind == TypeKind::Func);
+        default: return t->is_arith() || (!lex_options.coff && t->kind == TypeKind::Ptr && t->base->kind == TypeKind::Func);
     }
 }
 

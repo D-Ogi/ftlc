@@ -41,6 +41,38 @@
 #ifdef __cplusplus
 [[ftl::hooks(str_layout = __ftl_string, str_data = p, str_size = n, str_cap = cap)]]
 #endif
+#if defined(_WIN64)
+struct __ftl_string {
+  union { char* p; char buf[16]; };
+  long n;
+  long cap;
+};
+#ifdef __cplusplus
+[[ftl::hooks(str_inline = __ftl_string_inline, str_inline_len = len)]]
+struct __ftl_string_inline { char c[23]; unsigned char len; };
+#endif
+char* __ftl_sdata(struct __ftl_string* s) { return s->cap > 15 ? s->p : s->buf; }
+long __ftl_slen(struct __ftl_string* s) { return s->n; }
+long __ftl_scap(struct __ftl_string* s) { return s->cap > 15 ? s->cap : 15; }
+const char __ftl_sones[48] = "\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377";
+#define __FTL_SMASK(n) ((const unsigned long*)(__ftl_sones + 23 - (n)))
+void __ftl_spad(struct __ftl_string* s, long n) {
+  s->n = n;
+  if (s->cap < 15) s->cap = 15;
+  __ftl_sdata(s)[n] = 0;
+}
+void __ftl_ssetlen(struct __ftl_string* s, long n) {
+  s->n = n;
+  if (s->cap < 15) s->cap = 15;
+  __ftl_sdata(s)[n] = 0;
+}
+void __ftl_sinit(struct __ftl_string* s) {
+  s->p = 0;
+  ((long*)s)[1] = 0;
+  s->n = 0;
+  s->cap = 15;
+}
+#else
 struct __ftl_string { char* p; long n; long cap; };
 #ifdef __cplusplus
 [[ftl::hooks(str_inline = __ftl_string_inline, str_inline_len = len)]]
@@ -85,12 +117,33 @@ void __ftl_sinit(struct __ftl_string* s) {
   s->n = 0;
   s->cap = 0;
 }
+#endif
 
+#if defined(_WIN64)
+typedef unsigned long long size_t;
+typedef long long ssize_t;
+typedef long long off64_t;
+typedef struct __locale_struct* locale_t;
+typedef long long ptrdiff_t;
+void* _aligned_malloc(size_t size, size_t alignment);
+void _aligned_free(void* memblock);
+#else
 typedef unsigned long size_t;
 typedef long ssize_t;
 typedef long off64_t;
 typedef struct __locale_struct* locale_t;
 typedef long ptrdiff_t;
+#endif
+#ifdef __cplusplus
+void* __ftl_win_op_new(unsigned long);
+void __ftl_win_op_del(void*);
+void* __ftl_win_op_new_aligned(unsigned long, unsigned long);
+void __ftl_win_op_del_aligned(void*, unsigned long);
+void* __ftl_win_op_new_arr(unsigned long);
+void __ftl_win_op_del_arr(void*);
+void* __ftl_win_op_new_arr_aligned(unsigned long, unsigned long);
+void __ftl_win_op_del_arr_aligned(void*, unsigned long);
+#endif
 typedef int pid_t;
 typedef unsigned uid_t;
 typedef unsigned gid_t;
@@ -108,6 +161,26 @@ typedef long blkcnt_t;
 typedef unsigned useconds_t;
 typedef long suseconds_t;
 typedef int clockid_t;
+#if defined(_WIN64)
+typedef long long     intptr_t;       typedef unsigned long long uintptr_t;
+typedef signed char   int8_t;         typedef short              int16_t;
+typedef int           int32_t;        typedef long long          int64_t;
+typedef unsigned char uint8_t;        typedef unsigned short     uint16_t;
+typedef unsigned int  uint32_t;       typedef unsigned long long uint64_t;
+typedef signed char   int_least8_t;   typedef short              int_least16_t;
+typedef int           int_least32_t;  typedef long long          int_least64_t;
+typedef unsigned char uint_least8_t;  typedef unsigned short     uint_least16_t;
+typedef unsigned int  uint_least32_t; typedef unsigned long long uint_least64_t;
+typedef signed char   int_fast8_t;    typedef int                int_fast16_t;
+typedef int           int_fast32_t;   typedef long long          int_fast64_t;
+typedef unsigned char uint_fast8_t;   typedef unsigned int       uint_fast16_t;
+typedef unsigned int  uint_fast32_t;  typedef unsigned long long uint_fast64_t;
+typedef long long     intmax_t;       typedef unsigned long long uintmax_t;
+typedef signed char   __int8_t;       typedef short              __int16_t;
+typedef int           __int32_t;      typedef long long          __int64_t;
+typedef unsigned char __uint8_t;      typedef unsigned short     __uint16_t;
+typedef unsigned int  __uint32_t;     typedef unsigned long long __uint64_t;
+#else
 typedef long          intptr_t;       typedef unsigned long  uintptr_t;
 typedef signed char   int8_t;         typedef short          int16_t;
 typedef int           int32_t;        typedef long           int64_t;
@@ -126,6 +199,7 @@ typedef signed char   __int8_t;       typedef short          __int16_t;
 typedef int           __int32_t;      typedef long           __int64_t;
 typedef unsigned char __uint8_t;      typedef unsigned short __uint16_t;
 typedef unsigned int  __uint32_t;     typedef unsigned long  __uint64_t;
+#endif
 typedef char* va_list;
 typedef char* __builtin_va_list;
 struct __ftl_i128 { _Alignas(16) unsigned long lo; long hi; };
@@ -184,10 +258,10 @@ typedef _Atomic unsigned int  atomic_char32_t;     typedef _Atomic __WCHAR_TYPE_
 typedef _Atomic int           atomic_int;          typedef _Atomic unsigned int       atomic_uint;
 typedef _Atomic long          atomic_long;         typedef _Atomic unsigned long      atomic_ulong;
 typedef _Atomic long long     atomic_llong;        typedef _Atomic unsigned long long atomic_ullong;
-typedef _Atomic long          atomic_intptr_t;     typedef _Atomic unsigned long      atomic_uintptr_t;
-typedef _Atomic unsigned long atomic_size_t;       typedef _Atomic long               atomic_ptrdiff_t;
-typedef _Atomic long          atomic_intmax_t;     typedef _Atomic unsigned long      atomic_uintmax_t;
-typedef _Atomic long          atomic_int_fast32_t; typedef _Atomic _Bool              atomic_flag;
+typedef _Atomic intptr_t      atomic_intptr_t;     typedef _Atomic uintptr_t          atomic_uintptr_t;
+typedef _Atomic size_t        atomic_size_t;       typedef _Atomic ptrdiff_t          atomic_ptrdiff_t;
+typedef _Atomic intmax_t      atomic_intmax_t;     typedef _Atomic uintmax_t          atomic_uintmax_t;
+typedef _Atomic int_fast32_t  atomic_int_fast32_t; typedef _Atomic _Bool              atomic_flag;
 typedef int memory_order;
 #endif
 
@@ -224,8 +298,13 @@ static inline void __ftl_spin_lock(int* l) {
   for (unsigned int spins = 0;;) {
     if (!__FTL_LOAD4(l) && !__FTL_XCHG4(l, 1)) return;
     while (__FTL_LOAD4(l)) {
+#if defined(_WIN64)
       if (spins++ < 64) __builtin_ftl_asm(5);
       else __builtin_syscall(__FTL_NR_sched_yield);
+#else
+      (void)spins;
+      __builtin_ftl_asm(5);
+#endif
     }
   }
 }

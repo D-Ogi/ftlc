@@ -17,7 +17,7 @@ template <class I> constexpr auto __ftl_unwrap(I i) {
   if constexpr (__ftl_wrapped_v<I>) return i.p;
   else return i;
 }
-//@section algorithm numeric iterator functional string string_view vector deque list forward_list map set unordered_map unordered_set array span bitset queue stack iostream sstream fstream istream ostream memory chrono format print ranges random regex thread future complex valarray flat_map flat_set
+//@section algorithm numeric iterator functional string string_view vector deque list forward_list map set unordered_map unordered_set array span bitset queue stack iostream sstream fstream istream ostream memory chrono format print ranges random regex thread future complex valarray flat_map flat_set filesystem
 [[ftl::hooks(lib_sv_eq = __ftl_sv_eq)]];
 [[ftl::hooks(lib_to_string = to_string)]];
 template <class T> requires((is_arithmetic_v<T> && !is_same_v<T, __int128> && !is_same_v<T, unsigned __int128>) || (is_enum_v<T> && !is_scoped_enum_v<T>)) string to_string(T v) {
@@ -222,7 +222,11 @@ template <class It, class R> void random_shuffle(It first, It last, R&& r) {
   }
 }
 //@section *
-template <class I> decltype(auto) __ftl_deref_move(I&& i) {
+template <class I>
+using __ftl_deref_move_t = conditional_t<__builtin_ftl_lvalue(*declval<I&>()),
+                                         remove_reference_t<decltype(*declval<I&>())>&&,
+                                         decltype(*declval<I&>())>;
+template <class I> __ftl_deref_move_t<I> __ftl_deref_move(I&& i) {
   if constexpr (__builtin_ftl_lvalue(*i)) return static_cast<remove_reference_t<decltype(*i)>&&>(*i);
   else return *i;
 }
@@ -231,9 +235,13 @@ template <class I> constexpr bool __ftl_imove_nx() {
   if constexpr (__ftl_adl_imove<I>) return noexcept(iter_move(declval<I>()));
   else return noexcept(*declval<I&>());
 }
-template <class I> decltype(auto) __ftl_imove(I&& i) noexcept(__ftl_imove_nx<I>()) {
-  if constexpr (__ftl_adl_imove<I>) return iter_move(static_cast<I&&>(i));
-  else return __ftl_deref_move(i);
+template <class I> requires __ftl_adl_imove<I>
+auto __ftl_imove(I&& i) noexcept(__ftl_imove_nx<I>()) -> decltype(iter_move(static_cast<I&&>(i))) {
+  return iter_move(static_cast<I&&>(i));
+}
+template <class I> requires (!__ftl_adl_imove<I>)
+__ftl_deref_move_t<I> __ftl_imove(I&& i) noexcept(__ftl_imove_nx<I>()) {
+  return __ftl_deref_move(i);
 }
 template <class T, unsigned long N> T&& __ftl_imove(T (&a)[N]) noexcept { return static_cast<T&&>(*a); }
 template <class I> using iter_rvalue_reference_t =
@@ -248,7 +256,7 @@ template <class I> using iter_rvalue_reference_t =
                   conditional_t<__builtin_ftl_lvalue(__ftl_imove(declval<I&>())),
                                 remove_reference_t<decltype(__ftl_imove(declval<I&>()))>&,
                                 decltype(__ftl_imove(declval<I&>()))>>;
-//@section algorithm numeric iterator functional string string_view vector deque list forward_list map set unordered_map unordered_set array span bitset queue stack iostream sstream fstream istream ostream memory chrono format print ranges random regex thread future complex valarray flat_map flat_set
+//@section algorithm numeric iterator functional string string_view vector deque list forward_list map set unordered_map unordered_set array span bitset queue stack iostream sstream fstream istream ostream memory chrono format print ranges random regex thread future complex valarray flat_map flat_set filesystem
 template <class A, class B> constexpr bool __ftl_iswap_lv = __builtin_ftl_lvalue(*declval<A&>()) && __builtin_ftl_lvalue(*declval<B&>())
     && is_same_v<remove_reference_t<decltype(*declval<A&>())>, remove_reference_t<decltype(*declval<B&>())>>;
 template <class A, class B> constexpr void __ftl_iswap_deref(const A& a, const B& b) {
@@ -569,13 +577,13 @@ template <class It, class T> It lower_bound(It first, It last, const T& v) {
   if constexpr (__ftl_rand_it<It> && is_arithmetic_v<remove_cvref_t<decltype(*first)>> && is_arithmetic_v<T>) {
     less<> c;
     return __ftl_bound_flat<false>(first, last, v, c);
-  } else return __ftl_bound_search(first, last, [&](const auto& x) { return x < v; });
+  } else return __ftl_bound_search(first, last, [&](auto&& x) { return x < v; });
 }
 template <class It, class T> It upper_bound(It first, It last, const T& v) {
   if constexpr (__ftl_rand_it<It> && is_arithmetic_v<remove_cvref_t<decltype(*first)>> && is_arithmetic_v<T>) {
     less<> c;
     return __ftl_bound_flat<true>(first, last, v, c);
-  } else return __ftl_bound_search(first, last, [&](const auto& x) { return !(v < x); });
+  } else return __ftl_bound_search(first, last, [&](auto&& x) { return !(v < x); });
 }
 template <class It, class T> bool binary_search(It first, It last, const T& v) {
   It p = std::lower_bound(first, last, v);
@@ -583,17 +591,17 @@ template <class It, class T> bool binary_search(It first, It last, const T& v) {
 }
 template <class It, class T, class C> It lower_bound(It first, It last, const T& v, C cmp) {
   if constexpr (__ftl_rand_it<It> && __ftl_cheap_cmp<remove_cvref_t<decltype(*first)>, C>) return __ftl_bound_flat<false>(first, last, v, cmp);
-  else return __ftl_bound_search(first, last, [&](const auto& x) { return cmp(x, v); });
+  else return __ftl_bound_search(first, last, [&](auto&& x) { return cmp(x, v); });
 }
 template <class It, class T, class C> It upper_bound(It first, It last, const T& v, C cmp) {
   if constexpr (__ftl_rand_it<It> && __ftl_cheap_cmp<remove_cvref_t<decltype(*first)>, C>) return __ftl_bound_flat<true>(first, last, v, cmp);
-  else return __ftl_bound_search(first, last, [&](const auto& x) { return !cmp(v, x); });
+  else return __ftl_bound_search(first, last, [&](auto&& x) { return !cmp(v, x); });
 }
 template <class It, class T, class C> bool binary_search(It first, It last, const T& v, C cmp) {
   It p = std::lower_bound(first, last, v, cmp);
   return p != last && !cmp(v, *p);
 }
-struct __ftl_lt { template <class A, class B> bool operator()(const A& a, const B& b) const { return a < b; } };
+struct __ftl_lt { template <class A, class B> bool operator()(A&& a, B&& b) const { return a < b; } };
 template <class I1, class I2, class O, class C> O merge(I1 f1, I1 l1, I2 f2, I2 l2, O out, C cmp) {
   while (f1 != l1 && f2 != l2) {
     if (cmp(*f2, *f1)) { *out = *f2; ++f2; }

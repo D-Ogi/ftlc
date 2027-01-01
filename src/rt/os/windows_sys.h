@@ -84,6 +84,8 @@ unsigned __k32_GetFinalPathNameByHandleW(void* h, __ftl_u16* b, unsigned n, unsi
 unsigned __k32_GetFullPathNameW(const __ftl_u16* p, unsigned n, __ftl_u16* b, __ftl_u16** file);
 unsigned __k32_GetLastError(void);
 unsigned __k32_GetModuleFileNameW(void* m, __ftl_u16* b, unsigned n);
+void* __k32_GetModuleHandleA(const char* name);
+void* __k32_GetProcAddress(void* m, const char* name);
 int __k32_GetProcessTimes(void* p, long* create, long* exit, long* kernel, long* user);
 void __k32_GetStartupInfoW(void* si);
 void* __k32_GetStdHandle(unsigned which);

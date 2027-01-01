@@ -461,13 +461,13 @@ template <class C, class Tr, class A> class basic_string {
   basic_string& erase(size_type pos = 0, size_type n = npos) {
     __pos(pos, "basic_string::erase: __pos (which is %lu) > this->size() (which is %lu)");
     if (n > size() - pos) n = size() - pos;
-    d.erase(const_iterator(d.data() + pos), const_iterator(d.data() + pos + n));
+    d.erase(d.begin() + pos, d.begin() + pos + n);
     return *this;
   }
   basic_string& insert(size_type pos, const basic_string& o) {
     __pos(pos, "basic_string::replace: __pos (which is %lu) > this->size() (which is %lu)");
     if (&o == this) return insert(pos, basic_string(o));
-    d.insert(const_iterator(d.data() + pos), o.data(), o.data() + o.size());
+    d.insert(d.begin() + pos, o.data(), o.data() + o.size());
     return *this;
   }
   basic_string& insert(size_type pos, size_type n, C c) {

@@ -2,6 +2,11 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #include "front/parser_impl.h"
+#if defined(FTL_ABI_WIN64)
+#include "os/windows/msvc_mangle.h"
+#else
+#include "os/linux/itanium_mangle.h"
+#endif
 
 namespace Ftl {
 
@@ -25,6 +30,13 @@ Program Parser::run() {
             && (defer_prelude_alias() || defer_prelude_function()))
             continue;
         lib_prefix_ = pos_ < user_start_;
+        if (cxx() && (S_kw_Bool2 >= table_.size() || table_[S_kw_Bool2].empty())) {
+            if (S_kw_Bool2 >= table_.size()) table_.resize(S_kw_Bool2 + 64);
+            table_[S_kw_Bool2].push_back(Entry(EntryKind::Type, 0, bool_type, 0, true));
+        }
+#if !defined(FTL_ABI_WIN64)
+        if (!lib_prefix_ && lex_options.coff && !sysv_va_tag_) init_sysv_va_list();
+#endif
         if (recoverable()) guarded_top_level();
         else top_level();
     }
@@ -60,6 +72,7 @@ Program Parser::run() {
             for (auto& [g, off, f] : prog_.weak_inits)
                 if (f == wf) std::memcpy(g->data().data() + off, &id, target_ptr_size);
         }
+    if (!lex_options.coff)
     for (usize i = 0; i < prog_.funcs.size(); ++i)
         if (Func* f = prog_.funcs[i]; !f->body && !f->runtime && !f->link && !f->cls
             && (f->referenced || f->address_used)
@@ -162,7 +175,7 @@ Program Parser::run() {
         if (!ls.var->referenced) ls.fn->body->list()[ls.index] = mk_stmt(StmtKind::Empty, ls.var->loc);
     for (auto [g, c] : constinit_later_)
         if (g->referenced) constinit_dynamic(g, c, g->loc);
-    wrap_main_for_statics();
+    if (!lex_options.coff) wrap_main_for_statics();
     if (Func* f = runtime_func(HookId::rt_tls_init); f && !f->body)
         f->body = mk_stmt(StmtKind::Block, {});
     if (tls_lazy_ && tls_lazy_->body->list().size() == 1
@@ -244,9 +257,93 @@ Program Parser::run() {
     }
     drain_lazy();
     finish_gates();
+    if (lex_options.coff) {
+#if !defined(FTL_ABI_WIN64)
+        // Emit Itanium vtables for any polymorphic class whose key function (first non-pure, non-inline virtual)
+        // is defined in this TU, even if no object of that class is constructed here.
+        {
+            UnorderedSet<StructDef*> checked_cls;
+            usize nf = prog_.funcs.size();
+            for (usize fi = 0; fi < nf; ++fi) {
+                Func* f = prog_.funcs[fi];
+                if (!f || !f->body || !f->is_virtual || !f->cls || !f->cls->sd || !f->cls->sd->polymorphic
+                    || !f->cls->sd->user_class || !checked_cls.insert(f->cls->sd).second)
+                    continue;
+                // Find key function of f->cls
+                Func* key = nullptr;
+                for (Func* m : f->cls->sd->methods) {
+                    if (m->is_virtual && !m->is_pure && !m->in_class && !m->declared_inline && !m->implicit && !m->defaulted) {
+                        key = m;
+                        break;
+                    }
+                }
+                if (key && key->body && !key->inline_out_of_class && !key->tmpl_inst
+                    && !f->cls->sd->tmpl && !f->cls->sd->spec_of) {
+                    Var* vtbl = itanium_vtable_for(f->cls);
+                    if (vtbl) vtbl->force_emit = true;
+                }
+            }
+        }
+#endif
+        for (int pass = 0; pass < 8; ++pass) {
+            bool need_drain = false;
+            usize nglob = prog_.globals.size();
+            for (usize gi = 0; gi < nglob; ++gi) {
+                Var* g = prog_.globals[gi];
+                if (!g || (!g->vtbl_cls && (!g->name || !interner().name(g->name).starts_with("__ftl_svtbl.")))) continue;
+                for (const auto& r : g->crelocs()) {
+                    Func* vf = r.target_fn;
+                    if (!vf || vf->body) continue;
+                    if (vf->lazy || (vf->cls && (vf->cls->sd->tmpl || in_class_instance(vf->cls)))) {
+                        vf->queued = false;
+                        vf->gated = false;
+                        use(vf);
+                        need_drain = true;
+                    }
+                }
+            }
+            usize nfunc = prog_.funcs.size();
+            auto drain_fn = [&](Func* vf) {
+                if (!vf || vf->body || vf->runtime || vf->on_placeholders) return;
+                if (vf->lazy || (vf->cls && (vf->cls->sd->tmpl || in_class_instance(vf->cls)))) {
+                    vf->queued = false;
+                    vf->gated = false;
+                    use(vf);
+                    need_drain = true;
+                }
+            };
+            auto walk_s = [&](auto& ws, auto& we, const Stmt* s) -> void {
+                if (!s) return;
+                we(we, ws, s->expr);
+                ws(ws, we, s->init);
+                ws(ws, we, s->body);
+                ws(ws, we, s->else_stmt());
+                we(we, ws, s->step_expr());
+                for (const Stmt* ch : s->clist()) ws(ws, we, ch);
+            };
+            auto walk_e = [&](auto& we, auto& ws, const Expr* e) -> void {
+                if (!e) return;
+                if (e->kind == ExprKind::Call && e->fn) drain_fn(e->fn);
+                if (e->is_func_addr()) drain_fn(e->addr_fn);
+                we(we, ws, e->a);
+                we(we, ws, e->b);
+                we(we, ws, e->third());
+                if (e->kind == ExprKind::StmtExpr) ws(ws, we, e->stmt);
+                for (const Expr* a : e->cargs()) we(we, ws, a);
+            };
+            for (usize fi = 0; fi < nfunc; ++fi) {
+                Func* af = prog_.funcs[fi];
+                if (!af || !af->body || !af->assoc_var) continue;
+                walk_s(walk_s, walk_e, af->body);
+            }
+            if (!need_drain) break;
+            drain_lazy();
+            finish_gates();
+        }
+    }
     if (!fp_cast_sites_.empty()) [[unlikely]]
         warn_fp_casts();
-    if (global_init_ && !global_init_->body->list().empty() && prog_.main) {
+    if (global_init_ && !global_init_->body->list().empty() && prog_.main && !lex_options.coff) {
         Stmt* b = mk_stmt(StmtKind::Block, prog_.main->loc);
         Stmt* init = expr_stmt(call(global_init_, {}, prog_.main->loc), prog_.main->loc);
         if (prog_.main == statics_main_) {
@@ -262,7 +359,7 @@ Program Parser::run() {
         if (!f->runtime && f->body && interner().name(f->name) == "main") prog_.main = f;
     if (!prog_.main && !tu_main_lines_ && !parse_setup.main_optional) fatal("no definition of 'main'");
     if constexpr (target_has_host_names)
-        if (!prog_.main && global_init_ && !global_init_->body->list().empty()) prog_.roots.push_back(global_init_);
+        if ((!prog_.main || lex_options.coff) && global_init_ && !global_init_->body->list().empty()) prog_.roots.push_back(global_init_);
     std::erase(prog_.globals, nullptr);
     prog_.vec_layout = hook(HookId::vec_layout);
     prog_.str_layout = hook(HookId::str_layout);
@@ -272,8 +369,138 @@ Program Parser::run() {
     prog_.fn_ids = first_func_id + i64(func_by_id_.size()) - 1;
     prog_.first_fn_id = first_func_id;
     prog_.fn_by_id = func_by_id_;
+#if defined(FTL_ABI_WIN64)
+    if (cxx() && lex_options.coff) {
+        prog_.mangle_ctx = this;
+        prog_.mangle_fn_cb = &Parser::mangle_msvc_fn;
+        prog_.mangle_var_cb = &Parser::mangle_msvc_var;
+    }
+#else
+    if (cxx() && lex_options.coff) {
+        prog_.mangle_ctx = this;
+        prog_.mangle_fn_cb = &Parser::mangle_itanium_fn;
+        prog_.mangle_var_cb = &Parser::mangle_itanium_var;
+    }
+#endif
     return std::move(prog_);
 }
+
+#if defined(FTL_ABI_WIN64)
+String Parser::mangle_msvc_var(const void* ctx, const Var* g) {
+    const Parser& self = *static_cast<const Parser*>(ctx);
+    if (!g || g->runtime || g->extern_c || g->internal_linkage) return {};
+    if (g->vtbl_cls && g->vtbl_cls->sd) {
+        MsvcMangler m(self);
+        return m.mangle_vtable(g->vtbl_cls);
+    }
+    StringView nm = interner().name(g->name);
+    if (nm.empty() || nm.starts_with("__ftl_") || nm.starts_with(".") || nm.find("::__ftl_") != StringView::npos) return {};
+    MsvcMangler m(self);
+    return m.mangle_var(g);
+}
+
+String Parser::mangle_msvc_fn(const void* ctx, const Func* f) {
+    const Parser& self = *static_cast<const Parser*>(ctx);
+    if (!f || f->runtime || f->dispatcher || f->dispatch_of() || f->fp_thunk
+        || (!f->assoc_var && !f->del_dtor_cls && (f->attrs & FnAttr::Internal) != 0)) return {};
+    if (f->extern_c || f->c_linkage == 1) {
+        StringView nm = interner().name(f->name);
+        if (usize cc = nm.rfind("::"); cc != StringView::npos) return String(nm.substr(cc + 2));
+        return {};
+    }
+    if (f->del_dtor_cls && f->del_dtor_cls->sd) {
+        MsvcMangler m(self);
+        return m.mangle_deleting_dtor(f->del_dtor_cls);
+    }
+    if (f->assoc_var) {
+        String v = mangle_msvc_var(ctx, f->assoc_var);
+        if (!v.empty()) return "??__E" + v + "@@YAXXZ";
+        return {};
+    }
+    StringView nm = interner().name(f->name);
+    if (nm.empty() || nm.starts_with("__ftl_") || nm.ends_with("::__dsize") || nm.ends_with("::__mdel")
+        || nm.ends_with("::__ddel") || nm.find("::__dcoff_") != StringView::npos) return {};
+    if (!f->cls && !f->ns && nm == "main") return {};
+    MsvcMangler m(self);
+    return m.mangle_func(f);
+}
+#else
+void Parser::init_sysv_va_list() {
+    Type* tag = arena().make<Type>();
+    tag->kind = TypeKind::Struct;
+    tag->size = 24;
+    tag->align = 8;
+    StructDef* sd = arena().make<StructDef>();
+    sd->name = interner().intern("__va_list_tag");
+    sd->complete = true;
+    sd->pod_layout = true;
+    sd->dsize = sd->nvsize = 24;
+    sd->fields.push_back(Field(interner().intern("gp_offset"), uint_type, 0));
+    sd->fields.push_back(Field(interner().intern("fp_offset"), uint_type, 4));
+    sd->fields.push_back(Field(interner().intern("overflow_arg_area"), ptr(char_type), 8));
+    sd->fields.push_back(Field(interner().intern("reg_save_area"), ptr(char_type), 16));
+    for (const Field& f : sd->fields) mark_member_name(f.name);
+    tag->sd = sd;
+    sysv_va_tag_ = tag;
+    sysv_va_arr_ = array(tag, 1);
+    u32 sym_tag = sd->name;
+    u32 sym_va = interner().intern("va_list");
+    u32 sym_bva = interner().intern("__builtin_va_list");
+    for (u32 sym : {sym_tag, sym_va, sym_bva}) {
+        if (sym < decl_pending_.size()) decl_pending_[sym] = 0;
+        if (sym >= table_.size()) table_.resize(sym + 64);
+    }
+    table_[sym_tag].clear();
+    table_[sym_tag].push_back(Entry(EntryKind::Type, 0, tag, 0, true));
+    table_[sym_va].clear();
+    table_[sym_va].push_back(Entry(EntryKind::Type, 0, sysv_va_arr_, 0, true));
+    table_[sym_bva].clear();
+    table_[sym_bva].push_back(Entry(EntryKind::Type, 0, sysv_va_arr_, 0, true));
+}
+
+String Parser::mangle_itanium_var(const void* ctx, const Var* g) {
+    const Parser& self = *static_cast<const Parser*>(ctx);
+    if (!g || g->runtime || g->extern_c || g->internal_linkage) return {};
+    if (g->vtbl_cls && g->vtbl_cls->sd) {
+        ItaniumMangler m(self);
+        return m.mangle_vtable(g->vtbl_cls);
+    }
+    if (g->guarded_var) {
+        ItaniumMangler m(self);
+        return m.mangle_guard(g->guarded_var);
+    }
+    StringView nm = interner().name(g->name);
+    if (nm.empty() || nm.starts_with("__ftl_") || nm.starts_with(".") || nm.find("::__ftl_") != StringView::npos) return {};
+    ItaniumMangler m(self);
+    return m.mangle_var(g);
+}
+
+String Parser::mangle_itanium_fn(const void* ctx, const Func* f) {
+    const Parser& self = *static_cast<const Parser*>(ctx);
+    if (!f || f->runtime || f->dispatcher || f->dispatch_of() || f->fp_thunk
+        || (!f->assoc_var && !f->del_dtor_cls && (f->attrs & FnAttr::Internal) != 0)) return {};
+    if (f->extern_c || f->c_linkage == 1) {
+        StringView nm = interner().name(f->name);
+        if (usize cc = nm.rfind("::"); cc != StringView::npos) return String(nm.substr(cc + 2));
+        return {};
+    }
+    if (f->del_dtor_cls && f->del_dtor_cls->sd) {
+        ItaniumMangler m(self);
+        return m.mangle_deleting_dtor(f->del_dtor_cls);
+    }
+    if (f->assoc_var) {
+        String v = mangle_itanium_var(ctx, f->assoc_var);
+        if (!v.empty()) return "__cxx_global_var_init." + v;
+        return {};
+    }
+    StringView nm = interner().name(f->name);
+    if (nm.empty() || nm.starts_with("__ftl_") || nm.ends_with("::__dsize") || nm.ends_with("::__mdel")
+        || nm.ends_with("::__ddel") || nm.find("::__dcoff_") != StringView::npos) return {};
+    if (!f->cls && !f->ns && nm == "main") return {};
+    ItaniumMangler m(self);
+    return m.mangle_func(f);
+}
+#endif
 
 bool Parser::asm_impossible_now(Expr* e) const {
     if (cxx() || !fn_ || bcp_fn_ == fn_) return false;
@@ -538,7 +765,8 @@ static void insert_at_decl_start(
             }
         }
         if (k + 2 <= w && t[k].kind == Tok::KwExtern && t[k + 1].kind == Tok::StrLit) k += 2;
-        static const u32 mark_align = interner().intern("__ftl_alignas"), mark_packed = interner().intern("__ftl_packed");
+        static const u32 mark_align = interner().intern("__ftl_alignas"), mark_packed = interner().intern("__ftl_packed"),
+                         mark_uuid = interner().intern("__ftl_uuid");
         while (k > from && k < w && t[k - 1].kind == Tok::RBrace && t[k].kind == Tok::Ident && t[k].sym == mark_packed)
             ++k;
         for (bool body = k > from && t[k - 1].kind == Tok::LBrace; body && k < w && t[k].kind == Tok::Ident;) {
@@ -547,7 +775,7 @@ static void insert_at_decl_start(
                 continue;
             }
             usize j = k + 1;
-            if (t[k].sym != mark_align || j >= w || t[j].kind != Tok::LParen) break;
+            if ((t[k].sym != mark_align && t[k].sym != mark_uuid) || j >= w || t[j].kind != Tok::LParen) break;
             for (int d = 0; j < w; ++j) {
                 d += t[j].kind == Tok::LParen ? 1 : t[j].kind == Tok::RParen ? -1 : 0;
                 if (d == 0) break;
@@ -636,7 +864,7 @@ static void drop_foreign_attributes(Vec<Token>& t, usize from, usize to, bool cx
             && (n + 1 == e || t[n + 1].kind == Tok::LParen);
         StringView full = named && t[n].kind == Tok::Ident ? interner().name(t[n].sym) : "";
         StringView a = !named ? "" : t[n].kind == Tok::KwConst ? "const" : attr_plain_name(full);
-        bool ours = named && attribute_applies(ns ? interner().name(ns) : "", a, cxx);
+        bool ours = named && (a == "abi_tag" || attribute_applies(ns ? interner().name(ns) : "", a, cxx));
         if (ours && a.size() != full.size() && t[n].kind == Tok::Ident) t[n].sym = interner().intern(a);
         drop(k, ours ? n : e);
     }
@@ -670,6 +898,20 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
         sym_likely_mark = interner().intern("__ftl_likely"), sym_unlikely_mark = interner().intern("__ftl_unlikely");
     u32 sym_alignas_kw = cxx ? sym_alignas : sym_alignas2;
     u32 sym_may_alias = interner().intern("may_alias"), sym_may_alias2 = interner().intern("__may_alias__");
+    u32 sym_declspec = interner().intern("__declspec"), sym_forceinline = interner().intern("__forceinline"),
+        sym_uuid_mark = interner().intern("__ftl_uuid"),
+        sym_ms_alignof = interner().intern("__alignof"),
+        sym_cdecl = interner().intern("__cdecl"), sym_cdecl1 = interner().intern("_cdecl"),
+        sym_stdcall = interner().intern("__stdcall"), sym_stdcall1 = interner().intern("_stdcall"),
+        sym_fastcall = interner().intern("__fastcall"), sym_fastcall1 = interner().intern("_fastcall"),
+        sym_vectorcall = interner().intern("__vectorcall"), sym_thiscall = interner().intern("__thiscall"),
+        sym_clrcall = interner().intern("__clrcall"), sym_unaligned = interner().intern("__unaligned"),
+        sym_ptr32 = interner().intern("__ptr32"), sym_ptr64 = interner().intern("__ptr64"),
+        sym_w64 = interner().intern("__w64");
+#if defined(FTL_ABI_WIN64)
+    u32 sym_int8 = interner().intern("__int8"), sym_int16 = interner().intern("__int16"),
+        sym_int32 = interner().intern("__int32"), sym_int64 = interner().intern("__int64");
+#endif
     if (usize n = t.size(), k = n - 2; n > from + 3 && t[n - 1].kind == Tok::Eof
         && (t[k].kind == Tok::RParen || (t[k].kind == Tok::RBrack && t[k - 1].kind == Tok::RBrack))) {
         auto opens = [&](usize i) { return t[i].kind == Tok::LParen || t[i].kind == Tok::LBrack; };
@@ -689,7 +931,14 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
     Vec<u8> special;
     for (u32 sym :
          {sym_attr, sym_attr2, sym_alignas, sym_alignas2, sym_asm, sym_asm2, sym_asm3, sym_restrict, sym_restrict2,
-          sym_restrict3, sym_ext, cxx ? u32(S_operator) : sym_ext}) {
+          sym_restrict3, sym_ext, cxx ? u32(S_operator) : sym_ext,
+          sym_declspec, sym_forceinline, sym_ms_alignof,
+          sym_cdecl, sym_cdecl1, sym_stdcall, sym_stdcall1, sym_fastcall, sym_fastcall1,
+          sym_vectorcall, sym_thiscall, sym_clrcall, sym_unaligned, sym_ptr32, sym_ptr64, sym_w64
+#if defined(FTL_ABI_WIN64)
+          , sym_int8, sym_int16, sym_int32, sym_int64
+#endif
+         }) {
         if (sym >= special.size()) special.resize(sym + 1, 0);
         special[sym] = 1;
     }
@@ -1088,7 +1337,9 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 } else if (d == 2 && t[i].kind == Tok::Ident) {
                     StringView a = attr_plain_name(interner().name(t[i].sym));
                     if (a == "hardbool") fatal_unsupported(t[i].loc(), Unsupported::hardbool);
+#if !defined(FTL_ABI_WIN64)
                     if (a == "ms_abi") fatal_unsupported(t[i].loc(), Unsupported::ms_abi);
+#endif
                     if (a == "scalar_storage_order") fatal_unsupported(t[i].loc(), Unsupported::scalar_storage_order);
                     if (a == "strub") fatal_unsupported(t[i].loc(), Unsupported::strub);
                     if (a == "ext_vector_type") fatal_unsupported(t[i].loc(), Unsupported::ext_vector_type);
@@ -1266,6 +1517,9 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
             && (t[i].sym == sym_restrict || t[i].sym == sym_restrict2 || t[i].sym == sym_restrict3
                 || t[i].sym == sym_ext)) {
             if (t[i].sym != sym_ext && w > from) {
+                if (t[w - 1].kind == Tok::Star
+                    || (w > from + 1 && t[w - 1].kind == Tok::KwConst && t[w - 2].kind == Tok::Star))
+                    t[w - 1].suffix |= SufRestrictName;
                 auto is_restrict = [&](const Token& x) {
                     return x.kind == Tok::Ident
                         && (x.sym == sym_restrict || x.sym == sym_restrict2 || x.sym == sym_restrict3);
@@ -1276,6 +1530,151 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 else
                     mark_restrict_name(t, from, w, i, is_restrict, sym_attr, sym_attr2, lx.restrict_forms);
             }
+            ++i;
+            continue;
+        }
+        if (t[i].kind == Tok::Ident && t[i].sym == sym_declspec && i + 1 < t.size() && t[i + 1].kind == Tok::LParen) {
+            Token at = t[i];
+            usize j = i + 1;
+            Vec<Token> inner = paren_arg(j);
+            i = j + 1;
+            u16 fattrs = 0;
+            u32 fn_align = 0;
+            bool is_thread = false, aligned = false, is_selectany = false, has_uuid = false;
+            Vec<Token> align_arg, uuid_arg;
+            for (usize k = 0; k < inner.size(); ++k) {
+                if (inner[k].kind != Tok::Ident) continue;
+                StringView a = interner().name(inner[k].sym);
+                if (a == "align" && k + 1 < inner.size() && inner[k + 1].kind == Tok::LParen) {
+                    aligned = true;
+                    align_arg.clear();
+                    for (int e = 1; ++k < inner.size();) {
+                        if (inner[k].kind == Tok::LParen) ++e;
+                        else if (inner[k].kind == Tok::RParen && --e == 0) break;
+                        align_arg.push_back(inner[k]);
+                    }
+                } else if (a == "uuid" && k + 1 < inner.size() && inner[k + 1].kind == Tok::LParen) {
+                    has_uuid = true;
+                    uuid_arg.clear();
+                    ++k;
+                    for (int e = 1; ++k < inner.size();) {
+                        if (inner[k].kind == Tok::LParen) ++e;
+                        else if (inner[k].kind == Tok::RParen && --e == 0) break;
+                        uuid_arg.push_back(inner[k]);
+                    }
+                } else if (a == "selectany") {
+                    is_selectany = true;
+                    fattrs |= FnAttr::Weak;
+                } else if (a == "thread") {
+                    is_thread = true;
+                } else if (a == "noinline") {
+                    fattrs |= FnAttr::NoInline;
+                } else if (a == "noreturn") {
+                    fattrs |= FnAttr::NoReturn;
+                } else if (a == "deprecated") {
+                    fattrs |= FnAttr::Deprecated;
+                    if (k + 1 < inner.size() && inner[k + 1].kind == Tok::LParen) {
+                        for (int e = 1; ++k < inner.size();) {
+                            if (inner[k].kind == Tok::LParen) ++e;
+                            else if (inner[k].kind == Tok::RParen && --e == 0) break;
+                        }
+                    }
+                } else if (k + 1 < inner.size() && inner[k + 1].kind == Tok::LParen) {
+                    for (int e = 1; ++k < inner.size();) {
+                        if (inner[k].kind == Tok::LParen) ++e;
+                        else if (inner[k].kind == Tok::RParen && --e == 0) break;
+                    }
+                }
+            }
+            if (is_thread) {
+                Token th = at;
+                th.kind = Tok::Ident;
+                th.sym = S_thread_local;
+                t[w++] = th;
+            }
+            if (is_selectany && cxx) {
+                Token inl = at;
+                inl.kind = Tok::KwInline;
+                inl.sym = S_inline;
+                t[w++] = inl;
+            }
+            if (has_uuid && !uuid_arg.empty()) {
+                bool before_class = i < t.size()
+                    && (t[i].kind == Tok::KwStruct || t[i].kind == Tok::KwClass
+                        || (t[i].kind == Tok::Ident && t[i].sym == sym_union));
+                if (before_class || is_class_head()) {
+                    Vec<Token> m = marker_call(at, sym_uuid_mark, uuid_arg, true);
+                    align_mark.insert(align_mark.end(), m.begin(), m.end());
+                }
+            }
+            if (aligned) {
+                bool before_class = i < t.size()
+                    && (t[i].kind == Tok::KwStruct || t[i].kind == Tok::KwClass
+                        || (t[i].kind == Tok::Ident && t[i].sym == sym_union));
+                if (before_class || is_class_head()) {
+                    Vec<Token> m = marker_call(at, sym_alignas_mark, align_arg, true);
+                    align_mark.insert(align_mark.end(), m.begin(), m.end());
+                } else {
+                    place_aligned(at, align_arg, false, i, fn_align);
+                }
+            }
+            if (fattrs || fn_align) {
+                LexResult::AttrRec rec{};
+                rec.at = u32(w);
+                rec.fn = fattrs;
+                rec.align = fn_align;
+                lx.attrs.push_back(rec);
+            }
+            continue;
+        }
+        if (t[i].kind == Tok::Ident && t[i].sym == sym_forceinline) {
+            Token at = t[i++];
+            LexResult::AttrRec rec{};
+            rec.at = u32(w);
+            rec.fn = FnAttr::AlwaysInline;
+            lx.attrs.push_back(rec);
+            if (w == from || t[w - 1].kind != Tok::KwInline) {
+                at.kind = Tok::KwInline;
+                at.sym = S_inline;
+                t[w++] = at;
+            }
+            continue;
+        }
+        if (t[i].kind == Tok::Ident && t[i].sym == sym_ms_alignof) {
+            Token tok = t[i++];
+            tok.sym = S_alignof;
+            t[w++] = tok;
+            continue;
+        }
+#if defined(FTL_ABI_WIN64)
+        if (t[i].kind == Tok::Ident && (t[i].sym == sym_int8 || t[i].sym == sym_int16 || t[i].sym == sym_int32)) {
+            Token tok = t[i++];
+            tok.kind = tok.sym == sym_int8 ? Tok::KwChar : tok.sym == sym_int16 ? Tok::KwShort : Tok::KwInt;
+            tok.sym = tok.kind == Tok::KwChar ? S_kw_Char : tok.kind == Tok::KwShort ? S_kw_Short : S_kw_Int;
+            t[w++] = tok;
+            continue;
+        }
+        if (t[i].kind == Tok::Ident && t[i].sym == sym_int64) {
+            Token tok = t[i++];
+            tok.kind = Tok::KwLong;
+            tok.sym = S_kw_Long;
+            if (w + 2 > i) {
+                usize more = w + 2 - i;
+                t.insert(t.begin() + i, more, Token{});
+                for (usize k = region_next; k < lx.pragma_targets.size(); ++k) lx.pragma_targets[k].first += u32(more);
+                i += more;
+            }
+            t[w++] = tok;
+            tok.line_start = false;
+            t[w++] = tok;
+            continue;
+        }
+#endif
+        if (t[i].kind == Tok::Ident
+            && (t[i].sym == sym_cdecl || t[i].sym == sym_cdecl1 || t[i].sym == sym_stdcall || t[i].sym == sym_stdcall1
+                || t[i].sym == sym_fastcall || t[i].sym == sym_fastcall1 || t[i].sym == sym_vectorcall
+                || t[i].sym == sym_thiscall || t[i].sym == sym_clrcall || t[i].sym == sym_unaligned
+                || t[i].sym == sym_ptr32 || t[i].sym == sym_ptr64 || t[i].sym == sym_w64)) {
             ++i;
             continue;
         }
@@ -1375,7 +1774,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 Token cleanup_at{};
                 Vec<Token> align_arg;
                 String msg;
-                u32 alias_of = 0, section = 0;
+                u32 alias_of = 0, section = 0, abi_tag = 0;
                 u32 host[3] = {};
                 u32 hint = 0;
                 for (usize k = i + 2, d = 0; k < j; d += nesting(t[k++].kind)) {
@@ -1387,7 +1786,9 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                     if (sym == sym_likely || sym == sym_unlikely) hint = sym;
                     lx.may_alias |= is_may_alias(sym);
                     if (sym == sym_ai || sym == sym_ai2) fattrs |= FnAttr::AlwaysInline;
+#if !defined(FTL_ABI_WIN64)
                     if (a == "ms_abi") fatal_unsupported(t[k].loc(), Unsupported::ms_abi);
+#endif
                     nua |= sym == sym_nua;
                     if (a == "deprecated") fattrs |= FnAttr::Deprecated;
                     if (k + 2 < j && t[k + 2].kind == Tok::StrLit) {
@@ -1423,6 +1824,11 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                         enum_packed = true;
                     } else if (sym == sym_packed) {
                         field_packed = true;
+                    } else if (a == "abi_tag" || a == "__abi_tag__") {
+                        if (k + 2 < j && t[k + 1].kind == Tok::LParen && t[k + 2].kind == Tok::StrLit)
+                            abi_tag = interner().intern(lx.strings[t[k + 2].str]) + 2;
+                        else
+                            abi_tag = 1;
                     } else if (k + 2 < j && t[k + 2].kind == Tok::StrLit && t[k + 1].kind == Tok::LParen
                                && (a == "alias" || a == "section")) {
                         (a == "alias" ? alias_of : section) = interner().intern(lx.strings[t[k + 2].str]) + 1;
@@ -1437,7 +1843,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 bool class_head = is_class_head();
                 LexResult::AttrRec rec{.fn = fattrs,
                                        .cls = class_head, .init_prio = init_prio, .alias = alias_of,
-                                       .section = section, .init_fn = {init_fn[0], init_fn[1]}};
+                                       .section = section, .abi_tag = abi_tag, .init_fn = {init_fn[0], init_fn[1]}};
                 rec.isa = target_isa;
                 if (class_head) rec.fn &= FnAttr::NoDiscard | FnAttr::Deprecated;
                 if (!msg.empty() && (rec.fn & (FnAttr::NoDiscard | FnAttr::Deprecated))) {
@@ -1494,8 +1900,8 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                     gnu.suffix |= SufGnuAligned;
                     place_aligned(gnu, align_arg, false, i, rec.align);
                 }
-                if (rec.fn || rec.isa || rec.align || rec.init_prio || rec.alias || rec.section || init_fn[0] || init_fn[1]
-                    || host[0] || host[1] || host[2]) {
+                if (rec.fn || rec.isa || rec.align || rec.init_prio || rec.alias || rec.section || rec.abi_tag
+                    || init_fn[0] || init_fn[1] || host[0] || host[1] || host[2]) {
                     rec.at = u32(w);
                     lx.attrs.push_back(rec);
                     lx.sections |= rec.section != 0;
@@ -1946,7 +2352,12 @@ Func* Parser::unhide_func(u32 name, Type* ty, const ParamCv& pcv) {
     auto it = unit_hidden_funcs_.find(name);
     if (it == unit_hidden_funcs_.end()) return nullptr;
     for (usize i = 0; i < it->second.size(); ++i)
-        if (Func* f = it->second[i]; f->ns == cur_ns_ && same_signature(f->ty, ty) && f->param_cv == pcv) {
+        if (Func* f = it->second[i]; f->ns == cur_ns_ && same_signature(f->ty, ty) && f->param_cv.size() == pcv.size()) {
+            bool cv_ok = true;
+            constexpr u8 mask = u8(~(Var::ptr_top_const | Var::ptr_top_vol | Var::ptr_restrict));
+            for (usize k = 0; k < pcv.size(); ++k)
+                if ((f->param_cv[k] & mask) != (pcv[k] & mask)) { cv_ok = false; break; }
+            if (!cv_ok) continue;
             it->second.erase(it->second.begin() + i);
             return f;
         }
@@ -2039,7 +2450,14 @@ Program parse(LexResult& lx, usize user_start, bool cxx) {
     strip_attributes(lx, user_start, cxx);
     if (lx.plugin_attr_lists) lx.marks.words = LexResult::WordsAll;
     if (lx.plugin_attr_lists) plugin_attributes(lx, user_start);
-    Program prog = skip_teardown ? (new Parser(lx, user_start, cxx))->run() : Parser(lx, user_start, cxx).run();
+    Program prog;
+    if (skip_teardown) {
+        prog = (new Parser(lx, user_start, cxx))->run();
+    } else {
+        auto p = std::make_shared<Parser>(lx, user_start, cxx);
+        prog = p->run();
+        if (prog.mangle_ctx) prog.mangle_owner = std::move(p);
+    }
     diag_ctx = {};
     Types::struct_display = nullptr;
     Types::enum_display = nullptr;

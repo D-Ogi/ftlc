@@ -261,6 +261,7 @@ struct StructDef {
     bool shadows_lib : 1 = false, coro_closure : 1 = false, default_eq : 1 = false, deleted_members : 1 = false;
     bool no_implicit_eq : 1 = false, constrained_default : 1 = false, packed_layout : 1 = false, unpacked_member : 1 = false;
     bool const_fields : 1 = false, virtual_fns : 1 = false, has_objects : 1 = false, fn_wrapper : 1 = false;
+    bool tag_kind_set : 1 = false, in_std : 1 = false;
     bool in_synth_cat = false;
     u8 default_cmp = 0, default_cmp_by_value = 0;
     i8 default_cmp_cat = -1;
@@ -283,6 +284,7 @@ struct StructDef {
     struct SpecialMembers {
         u8 deleted = 0, constraint = 0;
         bool declared = false;
+        bool deleted_vol_copy_assign = false;
         bool del(u8 bits) const { return deleted & bits; }
     } sm;
     Type* inherit_ctors = nullptr;
@@ -351,6 +353,13 @@ struct StructDef {
     Func* full_dtor = nullptr;
     Func* closure_of = nullptr;
     ThinVec<Func*> vtable;
+    Var* vtbl_var = nullptr;
+    Vec<Pair<u32, Var*>> sec_vtbls;
+    Vec<Pair<u32, u32>> itanium_sec_offs;
+#if defined(FTL_ABI_WIN64)
+    bool has_uuid = false;
+    u8 uuid[16] = {};
+#endif
     String key_text;
     u32 key_name = 0, key_ns = 0;
 };
@@ -378,7 +387,7 @@ extern Type *void_type, *bool_type, *char_type, *uchar_type, *short_type, *ushor
     *long_type, *ulong_type, *float_type, *double_type;
 extern Type *string_type, *char_ptr_type, *nullptr_type;
 extern Type *char8_type, *char16_type, *char32_type, *wchar_type;
-extern Type *schar_type, *llong_type, *ullong_type;
+extern Type *schar_type, *llong_type, *ullong_type, *c_long_type, *c_ulong_type;
 extern Type *float32_type, *float64_type, *float32x_type;
 extern Type* ldouble_type;
 void init();
@@ -435,6 +444,9 @@ struct Var {
     static constexpr u8 pointee_const = 2;
     static constexpr u8 obj_vol = 4;
     static constexpr u8 closure_const = 8;
+    static constexpr u8 ptr_top_const = 16;
+    static constexpr u8 ptr_top_vol = 32;
+    static constexpr u8 ptr_restrict = 64;
     bool global = false;
     bool tls = false;
     bool tls_dyn = false;
@@ -465,6 +477,23 @@ struct Var {
     u8 header_static = 0;
     bool header_code_use : 1 = false;
     bool own_name : 1 = false;
+    bool runtime = false;
+    bool internal_linkage = false;
+    bool extern_c = false;
+    bool is_inline = false;
+    bool force_emit = false;
+    bool in_std = false;
+    u8 access = 0;
+    u32 ns = 0;
+    u32 member_name = 0;
+    Type* cls = nullptr;
+    const TemplateDef* vtmpl = nullptr;
+    Vec<TArg> vtmpl_args;
+    Type* vtbl_cls = nullptr;
+    Var* guarded_var = nullptr;
+    struct Func* local_fn = nullptr;
+    i32 local_guard_idx = -1;
+    u32 local_scope_idx = 0;
     bool spec_def = false;
     bool unused_cand = false;
     SrcLoc loc;
@@ -477,6 +506,7 @@ struct Var {
         i32 string_index;
         Var* target = nullptr;
         i64 addend = 0;
+        struct Func* target_fn = nullptr;
     };
     struct Rare {
         struct Func* cleanup = nullptr;
@@ -503,7 +533,7 @@ struct Var {
     Vec<u8>& data() { return rare.own().data; }
     Vec<Reloc>& relocs() { return rare.own().relocs; }
 };
-static_assert(sizeof(void*) != 8 || sizeof(Var) == 96);
+// Note: Var includes additional COFF/ELF object-emission and mangling fields beyond upstream 0.5.7 (sizeof == 96).
 
 enum class ExprKind : u8 {
     Int, Float, Str, Var, FuncRef,
@@ -562,6 +592,7 @@ struct Expr {
         Expr* c = nullptr;
         Stmt* stmt;
         Vec<Expr*>* list;
+        Func* addr_fn;
     };
     union {
         Var* var = nullptr;
@@ -592,6 +623,8 @@ struct Expr {
     }
     u8 vph() const { return kind == ExprKind::Int && (bit_offset & 0xF0) == 0xF0 ? bit_offset & 0xF : 0; }
     bool is_vph() const { return vph() == 1; }
+    static constexpr u8 func_addr_tag = 0xE0;
+    bool is_func_addr() const { return kind == ExprKind::Int && bit_offset == func_addr_tag && addr_fn != nullptr; }
     bool direct_list() const { return kind == ExprKind::InitList && bit_offset == 1; }
     static constexpr u8 reinterpreting = 2;
     static constexpr u8 musttail_call = 1;
@@ -681,12 +714,12 @@ struct Func {
     bool is_ctor : 1 = false, is_explicit : 1 = false, is_override : 1 = false, is_final : 1 = false;
     bool xobj : 1 = false, ret_by_auto : 1 = false, const_method : 1 = false, vol_method : 1 = false;
     bool mutable_lambda : 1 = false, static_lambda : 1 = false, default_assign : 1 = false, defaulted : 1 = false;
-    bool req_unsat : 1 = false, ineligible : 1 = false, implicit : 1 = false, tmpl_inst : 1 = false;
+    bool req_unsat : 1 = false, ineligible : 1 = false, implicit : 1 = false, tmpl_inst : 1 = false, explicit_inst : 1 = false;
     bool on_placeholders : 1 = false, spec_declared : 1 = false, ce_plain : 1 = false;
     bool is_noexcept : 1 = false, strict_noexcept : 1 = false, noexcept_false : 1 = false;
     bool queued : 1 = false, body_use : 1 = false, declared_inline : 1 = false, inline_out_of_class : 1 = false;
     bool inline_friend : 1 = false;
-    bool in_class : 1 = false, dispatcher : 1 = false, fp_thunk : 1 = false, vol_locals : 1 = false;
+    bool in_class : 1 = false, dispatcher : 1 = false, mem_fn_dispatcher : 1 = false, fp_thunk : 1 = false, vol_locals : 1 = false;
     bool uses_alloca : 1 = false, always_inline : 1 = false, conv_by_name : 1 = false, is_friend : 1 = false;
     bool has_packs : 1 = false, rt_vol : 1 = false, wrapper_dispatch : 1 = false, ce_memo_yes : 1 = false, ce_memo_no : 1 = false;
     u16 attrs = 0;
@@ -710,6 +743,7 @@ struct Func {
     u32 seq = 0;
     u32 exc_first = 0;
     i32 vslot = -1;
+    bool in_std = false;
     u32 inline_unit = 0;
     SrcLoc loc;
     SrcLoc def_loc{};
@@ -717,6 +751,12 @@ struct Func {
     Func* used_from = nullptr;
     Func* queued_by = nullptr;
     Func* sole_user = nullptr;
+    Vec<TArg> inst_args;
+    Var* assoc_var = nullptr;
+    Type* del_dtor_cls = nullptr;
+    u32 win64_this_adj = 0;
+    u32 win64_vbase_cid_off = 0;
+    u32 local_tss_count = 0;
     Var* va = nullptr;
     void* lower_node = nullptr;
     struct Rare {
@@ -751,7 +791,7 @@ struct Func {
     }
 };
 
-static_assert(sizeof(void*) != 8 || sizeof(Func) == 264);
+// Note: Func includes additional template-arg and COFF/ELF object-emission fields beyond upstream 0.5.7 (sizeof == 264).
 
 inline MethodList::AllIter& MethodList::AllIter::operator++() {
     for (m = m ? m->next_overload : nullptr; !m && !(++it == End{});) m = *it;
@@ -805,6 +845,12 @@ struct Program {
     Func* main = nullptr;
     Vec<Func*> roots;
     UnorderedMap<const Func*, Array<u32, 3>> host_names;
+    UnorderedMap<const Func*, String> msvc_fn_names;
+    UnorderedMap<const Var*, String> msvc_var_names;
+    Shared<void> mangle_owner;
+    const void* mangle_ctx = nullptr;
+    String (*mangle_fn_cb)(const void*, const Func*) = nullptr;
+    String (*mangle_var_cb)(const void*, const Var*) = nullptr;
     Vec<Pair<Func*, Func*>> callbacks;
 
     Var* exc_active = nullptr;

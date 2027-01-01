@@ -2017,7 +2017,7 @@ bool library_image_may_name(const void* data, usize size, StringView name) {
 
 bool load_library_image(
     const void* data, usize size, bool cxx, bool strict, const Vec<StringView>& headers, bool all_sections,
-    LexResult& lx, LibraryLoad& load, bool trusted
+    LexResult& lx, LibraryLoad& load, bool trusted, bool no_stdincxx
 ) {
     if (!data || size < 16 || std::memcmp(data, magic, 8) != 0) return false;
     if (interner().size() != 0) return false;
@@ -2064,7 +2064,13 @@ bool load_library_image(
     auto wanted = [&](const Seg& g) {
         if (g.cxx != (cxx ? 1 : 0) || g.strict != (strict ? 1 : 0)) return false;
         if (g.kind == 2) return x87_long_double;
-        return g.kind == 0 || prelude_section_wanted(g.names, headers, cxx && all_sections);
+        if (g.kind == 0) return true;
+        if (no_stdincxx) {
+            if (g.names.find("?vector_size") != StringView::npos) return true;
+            if (!g.names.starts_with("-c")) return false;
+            return prelude_section_wanted(g.names, headers, false);
+        }
+        return prelude_section_wanted(g.names, headers, cxx && all_sections);
     };
     for (u32 i = 0; i < ndir && r.ok; ++i) {
         Seg g;
@@ -2730,6 +2736,12 @@ usize reload_library_for_pasted_names(LibraryLoad& load, LexResult& lx) {
     usize user_start = out.size();
     out.insert(out.end(), lx.tokens.begin() + f.user_start, lx.tokens.end());
     lx.tokens.swap(out);
+    if (lx.marks.covers(f.user_start, f.user_start + unit)) {
+        u32 d = u32(user_start - f.user_start);
+        for (u32& m : lx.marks.at) m += d;
+        lx.marks.begin = user_start;
+        lx.marks.end = user_start + unit;
+    }
     return f.user_start = user_start;
 }
 

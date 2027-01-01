@@ -139,6 +139,7 @@ void clone_region(Function& f, const Vec<Block*>& body, Vec<Block*>& bmap, Value
     };
     for (const Block* x : body) {
         Block* nb = bmap[x->id];
+        nb->scope = x->scope;
         nb->insts.reserve(x->insts.size());
         nb->count = x->count;
         for (const Inst* i : x->insts) {
@@ -531,6 +532,7 @@ void enter_guard(const CountedLoop& c, Block* g) {
 Block* dedicated_preheader(Function& f, Block* h, Block* pre) {
     if (pre->succs.size() == 1) return pre;
     Block* ph = f.new_block();
+    ph->scope = f.lca_scope(pre->scope, h->scope);
     IRBuilder(f, ph).make(Op::Br, Ty::None);
     ph->count = min(pre->count, h->count);
     ph->preds = {pre};
@@ -587,6 +589,7 @@ void profile_split_loop_count(const Function& f, Block* guard, Block* wide, Bloc
 Block* split_edge(Function& f, Block* b, usize k) {
     Block* s = b->succs[k];
     Block* mid = f.new_block();
+    mid->scope = f.lca_scope(b->scope, s->scope);
     IRBuilder(f, mid).make(Op::Br, Ty::None);
     mid->count = min(b->count, s->count);
     if (f32 e = measured_share(f, b, s); e >= 0 && b->count) {

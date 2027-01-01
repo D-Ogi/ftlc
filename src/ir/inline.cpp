@@ -34,7 +34,7 @@ bool is_backend_builtin(const Function& f) {
 }
 static bool pins_frame(const Inst* i) {
     AsmOp k = asm_kind(i);
-    return k == AsmOp::Syscall || k == AsmOp::FrameAddr || k == AsmOp::NakedBlob;
+    return k == AsmOp::Syscall || k == AsmOp::FrameAddr || k == AsmOp::VaSaveArea || k == AsmOp::NakedBlob;
 }
 static inline bool is_noreturn_call(const Inst* i) {
     return i && i->op == Op::Call && never_returns(i->callee);
@@ -307,7 +307,7 @@ u32 code_size(const Function& f, bool registers = true) {
 }
 
 static bool may_copy_body(const Function& g) {
-    return !(g.attrs & FnAttr::NoInline);
+    return !(g.attrs & FnAttr::NoInline) && !g.blocks.empty() && !g.undefined && !g.is_indirect && !g.variadic;
 }
 static bool inlining_callee(const Function* g) {
     return may_copy_body(*g) && (!never_returns(g) || g->always_inline);
@@ -494,7 +494,7 @@ class Inliner {
 
     bool inline_straight(Inst* call) {
         const Function& g = *call->callee;
-        if (&g == &f_ || !straight(g)) return false;
+        if (&g == &f_ || !straight(g) || g.blocks[0]->insts.back()->ops.size() > 1) return false;
         const Vec<Inst*>& gi = g.blocks[0]->insts;
         InstMap<Inst*> vmap(g);
         auto begin = u32(spliced_.size());
@@ -601,8 +601,23 @@ class Inliner {
         bool dispatch = exchange(size_dispatch_as_call, false) && g.dispatch_targets >= 3
             && usize(g.dispatch_arg) < call->ops.size()
             && !call->ops[g.dispatch_arg]->is_const();
+        f_.has_goto |= g.has_goto;
+        u32 call_scope = (!f_.has_goto && call->block) ? f_.new_scope(call->block->scope) : 0;
+        usize g_nscopes = g.scope_parent.size();
+        Vec<u32> smap(g_nscopes, call_scope);
+        if (call_scope != 0) {
+            for (usize s = 1; s < g_nscopes; ++s) {
+                u32 gp = g.scope_parent[s];
+                smap[s] = f_.new_scope(gp < s ? smap[gp] : call_scope);
+            }
+        }
+        UnorderedMap<const Inst*, u32> g_ascope;
+        if (call_scope != 0 && !g.alloca_scopes.empty()) {
+            for (const auto& [ai, sc] : g.alloca_scopes) g_ascope[ai] = sc;
+        }
         for (usize k = 0; k < gblocks.size(); ++k) {
             bmap[k] = f_.new_block();
+            bmap[k]->scope = (call_scope != 0 && gblocks[k]->scope < smap.size()) ? smap[gblocks[k]->scope] : call_scope;
             bmap[k]->dispatch = dispatch || gblocks[k]->dispatch;
             bmap[k]->hint_cold = gblocks[k]->cold || gblocks[k]->hint_cold;
             bmap[k]->in_handler = gblocks[k]->in_handler || call->block->in_handler || g.name.starts_with("__ftl_exc_");
@@ -620,11 +635,13 @@ class Inliner {
             }
         }
         Block* head = f_.new_block();
+        head->scope = call->block ? call->block->scope : 0;
         head->count = call->block->count, head->cold = idle;
         Block* entry = f_.blocks[0];
         usize alloca_pos = alloca_end();
         Vec<Inst*> allocas;
-        Vec<Pair<Block*, Inst*>> rets;
+        struct RetEdge { Block* b; Inst* lo; Inst* hi; };
+        Vec<RetEdge> rets;
         for (usize k = 0; k < gblocks.size(); ++k) {
             Block* nb = bmap[k];
             const Vec<Inst*>& g_insts = self ? ginsts[k] : gblocks[k]->insts;
@@ -653,11 +670,16 @@ class Inliner {
                 }
                 if (gi->op == Op::Alloca) {
                     ni->block = entry;
+                    if (call_scope != 0) {
+                        auto it = g_ascope.find(gi);
+                        u32 gs = (it != g_ascope.end() && it->second < smap.size()) ? smap[it->second] : call_scope;
+                        f_.alloca_scopes.push_back({ni, gs});
+                    }
                     allocas.push_back(ni);
                     continue;
                 }
                 if (gi->op == Op::Ret) {
-                    rets.push_back({nb, gi->ops.empty() ? nullptr : gi->ops[0]});
+                    rets.push_back({nb, gi->ops.empty() ? nullptr : gi->ops[0], gi->ops.size() > 1 ? gi->ops[1] : nullptr});
                     ni->op = Op::Br;
                     ni->ty = Ty::None;
                     ni->ops.clear();
@@ -676,9 +698,19 @@ class Inliner {
         Block* b = call->block;
         Block* cont = b;
         auto pos = find(b->insts, call);
+        Inst* call_hi = nullptr;
+        for (auto it = pos + 1; it != b->insts.end(); ++it)
+            if ((*it)->op == Op::CallHi && (*it)->ops[0] == call) {
+                call_hi = *it;
+                break;
+            }
         head->set_insts(Vec<Inst*>(b->insts.begin(), pos));
         for (Inst* i : head->insts) i->block = head;
         b->erase_range(0, usize(pos - b->insts.begin()) + 1);
+        if (call_hi) {
+            auto hit = find(b->insts, call_hi);
+            if (hit != b->insts.end()) b->erase_range(usize(hit - b->insts.begin()), 1);
+        }
         usize at = usize(b->id) < f_.blocks.size() && f_.blocks[b->id] == b
             ? usize(b->id)
             : usize(find(f_.blocks, b) - f_.blocks.begin());
@@ -695,9 +727,9 @@ class Inliner {
         if (entry == b) entry = alloca_block_ = head;
         last_head_ = head;
         b = head;
-        for (auto& [rb, v] : rets) {
-            rb->succs.push_back(cont);
-            cont->preds.push_back(rb);
+        for (auto& r : rets) {
+            r.b->succs.push_back(cont);
+            cont->preds.push_back(r.b);
         }
         IRBuilder(f_, b).make(Op::Br, Ty::None);
         b->succs.push_back(bmap[0]);
@@ -705,18 +737,32 @@ class Inliner {
         if (call->ty != Ty::None) {
             Inst* result = nullptr;
             if (rets.size() == 1) {
-                result = vmap[rets[0].second];
+                result = vmap[rets[0].lo];
             } else if (rets.empty()) {
-                result = f_.new_inst(call->ty == Ty::F64 ? Op::FConst : Op::Const, call->ty);
+                result = f_.new_inst(call->ty == Ty::F64 || call->ty == Ty::F32 ? Op::FConst : Op::Const, call->ty);
                 cont->insert_at(0, result);
             } else {
                 result = f_.new_inst(Op::Phi, call->ty);
-                for (auto& [rb, v] : rets) result->ops.push_back(vmap[v]);
+                for (auto& r : rets) result->ops.push_back(vmap[r.lo]);
                 cont->insert_at(0, result);
             }
             if (g.allocator > 0 && !result->is_const() && result->op != Op::Arg)
                 result->fresh = true, touch(result);
             repl_.set(call, result);
+        }
+        if (call_hi) {
+            Inst* hi_res = nullptr;
+            if (rets.size() == 1 && rets[0].hi) {
+                hi_res = vmap[rets[0].hi];
+            } else if (rets.empty() || !rets[0].hi) {
+                hi_res = f_.new_inst(call_hi->ty == Ty::F64 || call_hi->ty == Ty::F32 ? Op::FConst : Op::Const, call_hi->ty);
+                cont->insert_at(0, hi_res);
+            } else {
+                hi_res = f_.new_inst(Op::Phi, call_hi->ty);
+                for (auto& r : rets) hi_res->ops.push_back(vmap[r.hi]);
+                cont->insert_at(0, hi_res);
+            }
+            repl_.set(call_hi, hi_res);
         }
     }
 
@@ -739,6 +785,7 @@ class Inliner {
     static bool plan_guard(Inst* call, usize max_clone, GuardPlan& plan) {
         using Mapped = GuardPlan::Mapped;
         Function& g = *call->callee;
+        if (g.sysv_ret.kind == 1 && g.sysv_ret.nwords == 2) return false;
         plan.vmap.clear();
         auto map = [&](const Inst* i, Mapped to) { plan.vmap.push_back({i, to}); };
         auto known = [&](Inst* v) { return v->op == Op::Const || v->op == Op::FConst || plan[v].v; };
@@ -785,7 +832,7 @@ class Inliner {
             usize saved = plan.vmap.size();
             fast_code.clear();
             Inst* rt = walk(gb, gb->succs[side], fast_code, 4);
-            if (rt && rt->op == Op::Ret && (rt->ops.empty() || known(rt->ops[0]))) {
+            if (rt && rt->op == Op::Ret && rt->ops.size() <= 1 && (rt->ops.empty() || known(rt->ops[0]))) {
                 fast_side = side;
                 fast_val = rt->ops.empty() ? nullptr : rt->ops[0];
             } else {
@@ -909,6 +956,7 @@ class Inliner {
         f_.calls_vec_alloc |= g.calls_vec_alloc, f_.stack_vectors |= g.stack_vectors;
         f_.may_div |= g.may_div;
         f_.constant_p |= g.constant_p;
+        f_.has_call_hi |= g.has_call_hi;
     }
     static bool is_guard_safe(Op op) { return is_int_alu(op) || op == Op::Mul || op == Op::Select; }
 };
@@ -1554,6 +1602,8 @@ u8 scan_calls(const Function& f, Vec<Function*>& callees, u8& vector_insts) {
                 } else if (n.starts_with("__builtin_"))
                     lower |= scan_bit_calls;
             }
+        } else if (i->op == Op::FuncAddr && i->callee) {
+            callees.push_back(i->callee);
         }
         vec |= is_ivec_ty(i->ty) || is_ivec_ty(i->mem);
     }
@@ -1721,7 +1771,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
     constexpr u32 scc_loop_cap = 1000;
     constexpr u32 scc_always_limit = 32, scc_wrapper_budget = 16;
     constexpr u32 scc_wrapper_limit = 12;
-    constexpr u64 frame_limit = 65536, recursive_frame_limit = 1024, small_frame = 128;
+    constexpr u64 frame_limit = 1024, recursive_frame_limit = 1024, small_frame = 128;
     constexpr u32 hot_limit = 300, hot_scc_limit = 120, hot_small = 40, hot_shared_limit = 120, hot_total_limit = 800;
     constexpr u32 hot_caller_cap = 2 * caller_cap, hot_small_caller_cap = 6 * caller_cap;
     constexpr usize hot_scc_depth = 4;
@@ -2801,7 +2851,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         }
         if (vector_only) {
             for (Inst* i : insts_of(f))
-                if (i->op == Op::Call) callees[k].push_back(i->callee);
+                if ((i->op == Op::Call || i->op == Op::FuncAddr) && i->callee) callees[k].push_back(i->callee);
             return;
         }
         check_calls(f);
@@ -2811,6 +2861,9 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 && !i->callee->calls_setjmp && inlining_edge(i, &f))
                 guard_calls[k].push_back(i);
         }
+        if (m.coff)
+            for (Inst* i : insts_of(f))
+                if (i->op == Op::FuncAddr && i->callee) callees[k].push_back(i->callee);
         if (!guarded(k)) return;
         Inliner::GuardPlan plan;
         for (Inst* c : guard_calls[k])
@@ -2855,6 +2908,9 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         callees[k].clear();
         list_uses(*m.funcs[k]);
         for (Inst* i : m.funcs[k]->calls) callees[k].push_back(i->callee);
+        if (m.coff)
+            for (Inst* i : insts_of(*m.funcs[k]))
+                if (i->op == Op::FuncAddr && i->callee) callees[k].push_back(i->callee);
     };
     if (!changed_here.empty())
         parallel_runs(m.funcs.size(), 64, m.funcs.size() * 8 * work_ns, [&](usize, usize begin, usize end) {
@@ -2956,7 +3012,7 @@ static void mark_reachable(Module& m, const Vec<Vec<Function*>>& callees, const 
     const FuncPositions& pos = known_pos ? *known_pos : own;
     Vec<Function*> work;
     for (Function* f : m.funcs) {
-        f->reachable = f == m.main || f->name == "__ftl_exit"
+        f->reachable = f == m.main || f->name == "__ftl_exit" || f->coff_global_init || f->coff_assoc_global >= 0
             || (!target_start_hook.empty() && f->name == target_start_hook)
             || (stack_protector && (f->name == "__stack_chk_fail" || f->name == "__ftl_ssp_init"))
             || (glibc_bridge && f->name == "__ftl_glibc_bridge_start")
@@ -2964,11 +3020,14 @@ static void mark_reachable(Module& m, const Vec<Vec<Function*>>& callees, const 
         if (f->reachable) work.push_back(f);
     }
     auto visit = [&](Function* g) {
-        if (g->reachable) return;
+        if (!g || g->reachable) return;
         g->reachable = true;
         work.push_back(g);
     };
     for (const auto& [w, name] : m.host_exports) visit(w);
+    for (const Global& gl : m.globals)
+        for (const auto& r : gl.relocs)
+            if (r.func) visit(r.func);
     for (const auto& [address, f] : m.callbacks) visit(f);
   again:
     while (!work.empty()) {
@@ -2978,7 +3037,7 @@ static void mark_reachable(Module& m, const Vec<Vec<Function*>>& callees, const 
             for (Function* g : callees[it->second]) visit(g);
         } else {
             for (Inst* i : insts_of(*f))
-                if (i->op == Op::Call) visit(i->callee);
+                if ((i->op == Op::Call || i->op == Op::FuncAddr) && i->callee) visit(i->callee);
         }
     }
     if (m.asm_fixes) {

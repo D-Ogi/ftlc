@@ -131,6 +131,12 @@ u8 floatn_suffix(StringView s, bool c) {
 inline bool int_suffix_ok(StringView s, bool cxx) {
     bool u = (s[0] | 32) == 'u';
     if (u) s.remove_prefix(1);
+#if defined(FTL_ABI_WIN64)
+    if (!s.empty() && (s[0] | 32) == 'i') {
+        StringView rest = s.substr(1);
+        if (rest == "8" || rest == "16" || rest == "32" || rest == "64") return true;
+    }
+#endif
     if (s.starts_with("ll") || s.starts_with("LL")) s.remove_prefix(2);
     else if (!s.empty() && ((s[0] | 32) == 'l' || (cxx && (s[0] | 32) == 'z'))) s.remove_prefix(1);
     if (!u && !s.empty() && (s[0] | 32) == 'u') s.remove_prefix(1);
@@ -1163,6 +1169,13 @@ struct RawLexer {
         for (const char* q = sfx; q < p; ++q) {
             char c = *q | 32;
             if (c == 'u') t.suffix |= SufUnsigned;
+#if defined(FTL_ABI_WIN64)
+            else if (c == 'i' && t.kind == Tok::IntLit) {
+                StringView rest(q + 1, usize(p - (q + 1)));
+                if (rest == "64") { t.suffix |= SufLong | SufLongLong; break; }
+                if (rest == "32" || rest == "16" || rest == "8") break;
+            }
+#endif
             else if (c == 'l')
                 t.suffix |= t.kind == Tok::IntLit && (t.suffix & SufLong) ? SufLong | SufLongLong : SufLong;
             else if (c == 'z' && t.kind == Tok::IntLit) t.suffix |= SufLong;
@@ -1240,6 +1253,14 @@ struct RawLexer {
                 usize sp = rest.find(' ');
                 String word(rest.substr(0, sp));
                 rest = sp == StringView::npos ? StringView() : rest.substr(sp + 1);
+#if defined(FTL_ABI_WIN64)
+                if (lex_options.coff) {
+                    if (word == "stdin") { define_line(at, "stdin (__acrt_iob_func(0))"); continue; }
+                    if (word == "stdout") { define_line(at, "stdout (__acrt_iob_func(1))"); continue; }
+                    if (word == "stderr") { define_line(at, "stderr (__acrt_iob_func(2))"); continue; }
+                    if (word == "errno") { define_line(at, "errno (*_errno())"); continue; }
+                }
+#endif
                 define_line(at, word + " " + word);
             }
     }
@@ -1299,6 +1320,7 @@ struct RawLexer {
                 : ch == ','      ? Tok::Comma
                 : ch == ';'      ? Tok::Semi
                 : ch == '='      ? Tok::Assign
+                : ch == '*'      ? Tok::Star
                 : ch == '|'      ? Tok::Pipe
                 : ch == '^'      ? Tok::Caret
                 : ch == '~'      ? Tok::Tilde

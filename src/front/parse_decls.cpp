@@ -36,14 +36,21 @@ bool Parser::char_array_from_string(Type* t, Expr* e) {
 namespace {
 
 static Type* builtin_int_typedef(StringView n) {
+#if defined(FTL_ABI_WIN64)
+    return n == "size_t" || n == "uint64_t" ? ullong_type
+        : n == "int64_t" || n == "ptrdiff_t" ? llong_type
+#else
     return n == "size_t" || n == "uint64_t" ? ulong_type
         : n == "int64_t" || n == "ptrdiff_t" ? long_type
+#endif
         : n == "int32_t"                     ? int_type
         : n == "uint32_t"                    ? uint_type
         : n == "uint16_t"                    ? ushort_type
         : n == "int16_t"                     ? short_type
         : n == "uint8_t"                     ? uchar_type
         : n == "int8_t"                      ? char_type
+        : n == "__ftl_win_long"              ? c_long_type
+        : n == "__ftl_win_ulong"             ? c_ulong_type
                                              : nullptr;
 }
 
@@ -228,7 +235,10 @@ bool Parser::is_type_start(usize k) const {
                     StringView n = interner().name(peek(qe).sym);
                     return builtin_int_typedef(n) || is_ordering_name(peek(qe), qual_std)
                         || (is_function_wrapper_name(n) && peek(qe + 1).kind == Tok::Lt)
-                        || (n == "function" && peek(qe + 1).kind == Tok::Ident);
+#if !defined(FTL_ABI_WIN64)
+                        || (n == "function" && peek(qe + 1).kind == Tok::Ident)
+#endif
+                        ;
                 }
                 if (q == -2) return is_type_start(qe);
                 if (q >= 0) {
@@ -248,7 +258,9 @@ bool Parser::is_type_start(usize k) const {
             if (member_hides_outer_name(e, t.sym)) return false;
             if (member_hides_base_type(e, t.sym)) return false;
             if (e && (e->kind == EntryKind::Type || e->kind == EntryKind::Template) && cxx() && cur_class_
-                && peek(k + 1).kind == Tok::LParen && !block_type_in_method(e) && method_hides_types(cur_class_, t.sym))
+                && !block_type_in_method(e)
+                && ((peek(k + 1).kind == Tok::LParen && method_hides_types(cur_class_, t.sym))
+                    || (peek(k + 1).kind == Tok::Lt && const_cast<Parser*>(this)->has_member_template_named(cur_class_, t.sym))))
                 return false;
             if (e && e->kind == EntryKind::Type && cxx() && peek(k + 1).kind == Tok::ColonColon && peek(k + 2).kind == Tok::Ident
                 && peek(k + 2).sym == t.sym && peek(k + 3).kind == Tok::ColonColon && static_cast<Type*>(e->p)->is_struct()
@@ -266,14 +278,14 @@ bool Parser::is_type_start(usize k) const {
             if (!spec_name(t.sym)) return false;
             switch (t.sym) {
                 case S_union: case S___int128: case S___int128_t: case S___uint128_t: case S__Float32: case S__Float64:
-                case S__Float32x: case S__Float64x: case S__Float16: case S__Float128: case S___float128: case S___bf16:
+                case S__Float32x: case S__Float64x: case S__Float16: case S___fp16: case S__Float128: case S___float128: case S___bf16:
                 case S___ftl_packed_field: case S_alignas: case S__Alignas: case S___ftl_cleanup:
                 case S___ftl_vector_size: case S___ftl_gvec_size: case S___ftl_mode: case S__Complex:
-                case S___complex__: case S___thread: case S___typeof: return true;
-                case S__Thread_local: case S__Atomic: case S__BitInt: case S___auto_type: case S__Noreturn: return !cxx();
+                case S___complex__: case S___thread: case S___typeof: case S__Atomic: return true;
+                case S__Thread_local: case S__BitInt: case S___auto_type: case S__Noreturn: return !cxx();
                 case S___remove_cv: case S___remove_reference: case S___remove_cvref: case S___remove_pointer:
                     return cxx() && peek(k + 1).kind == Tok::LParen;
-                case S_consteval: case S_constinit: case S_thread_local: case S_decltype: case S___underlying_type:
+                case S_consteval: case S_constinit: case S_thread_local: case S_decltype: case S___underlying_type: case S___make_integer_seq: case S___type_pack_element:
                     return cxx();
                 case S___typeof__: return cxx() || peek(k + 1).kind == Tok::LParen;
                 case S_typeof: case S_typeof_unqual: return peek(k + 1).kind == Tok::LParen;
@@ -334,6 +346,10 @@ Type* Parser::nested_type_full(Type* base) {
         }
     }
     while (is(Tok::ColonColon) && peek(1).kind == Tok::Ident && !base->is_enum) {
+        if (base->is_struct() && base->sd && peek(1).sym == base->sd->name && peek(2).kind == Tok::ColonColon) {
+            pos_ += 2;
+            continue;
+        }
         TemplateDef* tmpl = nullptr;
         Type* found = member_type(base, peek(1).sym, peek(1).loc(), tmpl);
         if (found && peek(2).kind == Tok::Lt && found->is_struct() && found->sd->tmpl
@@ -819,23 +835,29 @@ DeclSpec Parser::decl_spec_impl(Type* base, bool is_const) {
                     next();
                     continue;
                 }
-                if (!cxx() && !lookup(t.sym)) {
-                    if (n == "_Thread_local" || n == "__thread"
-                        || (n == "_Atomic" && peek(1).kind != Tok::LParen) || n == "_Noreturn" || n == "__restrict"
-                        || n == "_Imaginary") {
-                        if (n == "_Imaginary" && !in_runtime()) fatal(t.loc(), "FTLC does not support imaginary "
-                                                                      "types");
-                        if (n == "_Thread_local" || n == "__thread") ds.is_tls = true;
-                        if (n == "_Atomic") saw_atomic = true;
+                if (!lookup(t.sym)) {
+                    if (n == "_Atomic" && peek(1).kind != Tok::LParen) {
+                        saw_atomic = true;
                         next();
                         continue;
                     }
-                    if (!base && n == "_Atomic") {
+                    if (!base && n == "_Atomic" && peek(1).kind == Tok::LParen) {
                         next();
                         next();
                         base = type_name();
                         saw_atomic = true;
                         expect(Tok::RParen);
+                        continue;
+                    }
+                }
+                if (!cxx() && !lookup(t.sym)) {
+                    if (n == "_Thread_local" || n == "__thread"
+                        || n == "_Noreturn" || n == "__restrict"
+                        || n == "_Imaginary") {
+                        if (n == "_Imaginary" && !in_runtime()) fatal(t.loc(), "FTLC does not support imaginary "
+                                                                      "types");
+                        if (n == "_Thread_local" || n == "__thread") ds.is_tls = true;
+                        next();
                         continue;
                     }
                     if (!base && n == "__auto_type") {
@@ -1031,12 +1053,14 @@ DeclSpec Parser::decl_spec_impl(Type* base, bool is_const) {
                         base = static_cast<Type*>(w->p);
                         continue;
                     }
+#if !defined(FTL_ABI_WIN64)
                 if (n == "function" && cxx()
                     && (peek(1).kind == Tok::Ident || peek(1).kind == Tok::LParen || peek(1).kind == Tok::LBrace)) {
                     next();
                     base = fn_ctad_placeholder(n);
                     continue;
                 }
+#endif
                 if (is_function_wrapper_name(n) && cxx() && peek(1).kind == Tok::Lt) {
                     next();
                     next();
@@ -1297,6 +1321,64 @@ Expr* e = expression();
                     base = n == "__remove_cv" || n == "__remove_cvref" ? plain(plain, t) : t;
                     continue;
                 }
+                if (n == "__make_integer_seq" && cxx() && peek(1).kind == Tok::Lt) {
+                    next();
+                    next();
+                    usize tmpl_at = pos_;
+                    int q = skip_qualifiers();
+                    u32 tsym = expect(Tok::Ident).sym;
+                    const Entry* te = q >= 0 ? lookup_in(u32(q), tsym) : q == qual_std ? lookup_q(qual_std, tsym) : lookup(tsym);
+                    TemplateDef* seq_td = te && te->kind == EntryKind::Template ? static_cast<TemplateDef*>(te->p) : nullptr;
+                    if (!seq_td) fatal(toks_[tmpl_at].loc(), "'{}' is not a class template", interner().name(tsym));
+                    expect(Tok::Comma);
+                    Type* int_ty = type_name();
+                    expect(Tok::Comma);
+                    bool sv_ng = exchange(no_gt_, true);
+                    Expr* cnt_e = conditional();
+                    no_gt_ = sv_ng;
+                    close_angle();
+                    const Expr* ph = vph_expr(cnt_e);
+                    if (in_pattern_ || is_dependent(int_ty) || ph || seq_td->ttp_index >= 0) {
+                        base = dep_type();
+                        base->tmpl = seq_td;
+                    } else {
+                        i64 cnt = const_int(cnt_e);
+                        if (cnt < 0) fatal(cnt_e->loc, "negative length in __make_integer_seq");
+                        Vec<TArg> sargs;
+                        sargs.reserve(usize(cnt) + 1);
+                        sargs.push_back(TArg{int_ty, 0});
+                        for (i64 k = 0; k < cnt; ++k) {
+                            TArg a{nullptr, k};
+                            a.vty = int_ty;
+                            sargs.push_back(a);
+                        }
+                        collapse_pack(seq_td, sargs);
+                        base = instantiate_class(seq_td, std::move(sargs));
+                    }
+                    continue;
+                }
+                if (n == "__type_pack_element" && cxx() && peek(1).kind == Tok::Lt) {
+                    next();
+                    Vec<TArg> targs = parse_template_arg_list(nullptr);
+                    if (targs.empty()) fatal(toks_[pos_ - 1].loc(), "__type_pack_element requires an index");
+                    bool dep = in_pattern_ || targs[0].vph || (targs[0].ty && is_dependent(targs[0].ty));
+                    for (usize k = 1; k < targs.size() && !dep; ++k)
+                        dep = targs[k].vph || (targs[k].ty && targs[k].ty->pack && targs[k].ty->count == Type::unknown_count);
+                    if (dep) {
+                        base = dep_type();
+                    } else {
+                        i64 idx = targs[0].value;
+                        if (idx < 0 || usize(idx) + 1 >= targs.size() || !targs[usize(idx) + 1].ty) {
+                            if (sfinae_fails()) { base = int_type; continue; }
+                            fatal(toks_[pos_ - 1].loc(), "__type_pack_element index %lld out of range",
+                                  static_cast<long long>(idx));
+                        }
+                        base = targs[usize(idx) + 1].ty;
+                        if (is(Tok::ColonColon) && peek(1).kind == Tok::Ident)
+                            base = nested_type(unref(base));
+                    }
+                    continue;
+                }
                 if (n == "__underlying_type" && cxx() && peek(1).kind == Tok::LParen) {
                     next();
                     next();
@@ -1308,8 +1390,8 @@ Expr* e = expression();
                     if (t->is_enum)
                         for (Type* c :
                              {bool_type, char_type, uchar_type, short_type, ushort_type, int_type, uint_type,
-                              long_type, ulong_type, schar_type, llong_type, ullong_type, char8_type, char16_type,
-                              char32_type, wchar_type})
+                              c_long_type, c_ulong_type, long_type, ulong_type, schar_type, llong_type, ullong_type,
+                              char8_type, char16_type, char32_type, wchar_type})
                             if (c && c->kind == t->kind && c->alt == t->alt && c->chr == t->chr) base = c;
                     if (t->is_enum && unsigned_enums_.contains(Types::unqual(t))) base = t->size == 8 ? ulong_type : uint_type;
                     continue;
@@ -1342,7 +1424,11 @@ Expr* e = expression();
         if (saw_short)
             base = is_unsigned ? ushort_type : short_type;
         else if (longs)
-            base = longs > 1 ? (is_unsigned ? ullong_type : llong_type) : is_unsigned ? ulong_type : long_type;
+            base = longs > 1 ? (is_unsigned ? ullong_type : llong_type)
+#if defined(FTL_ABI_WIN64)
+                : !in_runtime() ? (is_unsigned ? c_ulong_type : c_long_type)
+#endif
+                : (is_unsigned ? ulong_type : long_type);
         else if (ints || is_unsigned || is_signed)
             base = is_unsigned ? uint_type : int_type;
         else if (saw_complex)
@@ -1381,7 +1467,7 @@ Expr* e = expression();
                     "integer complex types are not supported; treated as double _Complex");
         if (saw_complex) base = cplx_type(base);
         if (!sf_used_ && is_sf(base) && !is_ld(base) && !in_runtime()) sf_used_ = true;
-        if (saw_atomic && !cxx()) {
+        if (saw_atomic) {
             if (ds.is_auto && base == void_type) ds.atomic_auto = true;
             else base = c_atomic_type(base);
         }
@@ -1462,6 +1548,7 @@ bool Parser::elaborated_template_id(usize k) const {
 }
 
 Type* Parser::struct_spec() {
+    bool is_class_kw = is(Tok::KwClass);
     bool is_union = is_ident(S_union);
     u32 pragma_pack = peek().suffix;
     SrcLoc loc = next().loc();
@@ -1609,7 +1696,8 @@ Type* Parser::struct_spec() {
         }
     bool own_class = cxx() && slot && !anon && !in_runtime() && slot->is_struct() && slot->sd->complete
         && !slot->sd->user_class && !slot->sd->tmpl && !nested_outer_ && depth() == 0
-        && (is(Tok::LBrace) || (is(Tok::Colon) && peek(1).kind != Tok::Colon));
+        && (is(Tok::LBrace) || (is(Tok::Colon) && peek(1).kind != Tok::Colon)
+            || (is(Tok::Semi) && !cur_ns_ && lex_options.coff && unit_defines_tag(name)));
     if (own_class && unit_langs_ && slot->sd->def_pos && slot->sd->def_pos < user_start_) runtime_tags_.try_emplace(key, slot);
     bool shadow = !anon && fn_ && depth() > 0 && slot
         && (is(Tok::LBrace) || (cxx() ? fwd_decl || (is(Tok::Colon) && peek(1).kind != Tok::Colon) : is(Tok::Semi)))
@@ -1620,7 +1708,12 @@ Type* Parser::struct_spec() {
         StructDef* sd = arena().make<StructDef>();
         sd->name = name;
         sd->ns = cur_ns_;
+        sd->declared_as_class = is_class_kw;
+        sd->is_union = is_union;
+        sd->tag_kind_set = true;
         sd->outer = nest ? nested_outer_ : nullptr;
+        sd->in_std = in_user_std_ || (cur_ns_ < nss_.size() && nss_[cur_ns_].in_std)
+            || (sd->outer && sd->outer->sd && sd->outer->sd->in_std);
         if (cxx() && fn_ && depth() > 0 && !anon) {
             sd->local_id = ++local_classes_, sd->local_fn = fn_;
             if (u32 n = local_names_[{fn_, name}]++) local_disc_[sd] = n;
@@ -1924,6 +2017,7 @@ Type* Parser::enum_spec(StructDef* owner) {
         enum_key_used_.insert(key);
         EnumDef& d = enums_[t];
         d.key = std::move(key), d.ns = owner ? owner->ns : cur_ns_, d.lib = in_runtime(), ++enum_count_;
+        d.in_std = in_user_std_ || (d.ns < nss_.size() && nss_[d.ns].in_std) || (owner && owner->in_std);
         for (Type* c : {cur_class_, body_class_})
             if (owner && !d.cls && c && c->is_struct() && c->sd == owner) d.cls = c;
         return t;
@@ -1995,7 +2089,7 @@ Type* Parser::enum_spec(StructDef* owner) {
                 if (u->kind != prior->kind || u->alt != prior->alt || u->chr != prior->chr || u->bitw != prior->bitw) {
                     const Type* was = prior;
                     for (const Type* c : {bool_type, char_type, uchar_type, schar_type, short_type, ushort_type,
-                                          int_type, uint_type, long_type, ulong_type, llong_type, ullong_type,
+                                          int_type, uint_type, c_long_type, c_ulong_type, long_type, ulong_type, llong_type, ullong_type,
                                           char8_type, char16_type, char32_type, wchar_type})
                         if (c && c->kind == prior->kind && c->alt == prior->alt && c->chr == prior->chr) {
                             was = c;
@@ -3447,8 +3541,8 @@ Type* Parser::paren_declarator(Type* base, Type* refd, u32* name, Vec<Var*>* par
         next();
         bool vol = false, atom = false;
         u8 cptr = 0;
-        while (is(Tok::KwConst) || is(Tok::KwVolatile) || (!cxx() && is_ident(S__Atomic) && peek(1).kind != Tok::LParen))
-            if (!cxx() && !is(Tok::KwConst) && !is(Tok::KwVolatile)) next(), atom = true;
+        while (is(Tok::KwConst) || is(Tok::KwVolatile) || (is_ident(S__Atomic) && peek(1).kind != Tok::LParen))
+            if (!is(Tok::KwConst) && !is(Tok::KwVolatile)) next(), atom = true;
             else if (!cxx()) vol |= next().kind == Tok::KwVolatile;
             else if (accept(Tok::KwVolatile)) cptr |= Type::cv_volatile, note_volatile();
             else next(), cptr |= Type::cv_const;
@@ -3654,8 +3748,10 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
     bool spec_has_const_kw = cxx() && spec_const_kw_;
     int stars = 0;
     u8 pending_cv = cxx() ? spec_cv_ : 0;
+    bool last_ptr_restrict = false;
     Type* base0 = base;
     while (accept(Tok::Star)) {
+        last_ptr_restrict = (toks_[pos_ - 1].suffix & SufRestrictName) != 0;
         if (base->kind == TypeKind::Ref && cxx() && !in_runtime()) [[unlikely]]
             fatal(toks_[pos_ - 1].loc(), "forming pointer to reference type '{}'", Types::display(base));
         base = c_pointee_const ? const_ptr(base) : ptr(pending_cv ? Types::qual(base, pending_cv) : base);
@@ -3664,12 +3760,14 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
         ++stars;
         for (;;) {
             if (is(Tok::KwConst) || is(Tok::KwVolatile)) {
-                bool c = next().kind == Tok::KwConst;
+                Token qt = next();
+                bool c = qt.kind == Tok::KwConst;
+                if (qt.suffix & SufRestrictName) last_ptr_restrict = true;
                 c_pointee_const |= c;
                 if (cxx()) pending_cv |= c ? Type::cv_const : Type::cv_volatile;
                 if (!c && cxx()) note_volatile();
                 if (!c && !cxx()) base = qualified_type(base, false);
-            } else if (!cxx() && is_ident(S__Atomic) && peek(1).kind != Tok::LParen) {
+            } else if (is_ident(S__Atomic) && peek(1).kind != Tok::LParen) {
                 next();
                 base = qualified_type(base, true);
             } else {
@@ -3679,6 +3777,7 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
         c_pointee_const = c_pointee_const && !cxx();
     }
     u8 cv = !spec_has_const_kw ? 0 : stars == 0 ? Var::obj_const : stars == 1 ? Var::pointee_const : 0;
+    if (cxx() && stars > 0 && last_ptr_restrict) cv |= Var::ptr_restrict;
     bool const_ptr_obj = cxx() && stars > 0 && (pending_cv & Type::cv_const);
     decl_cv_ = cv;
     bool is_ref = false, is_r_ref = false;
@@ -3939,12 +4038,24 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                 auto it = tags_.find(sym);
                 if (it == tags_.end() && cxx()) it = tags_.find(ns_mangle(sym));
                 Type* cls = nullptr;
-                if (qual_class_ && qual_class_->is_struct())
-                    complete_lazy(qual_class_), cls = qual_class_->sd->nested_named(sym);
-                if (qual_class_ && qual_class_->is_struct() && !cls) {
-                    const StructDef* in = qual_class_->sd;
-                    if (in->name == sym || (in->tmpl && in->tmpl->name == sym)) cls = qual_class_;
-                    else if (Type* t = base_member_type(qual_class_, sym, 0); t && t->is_class()) cls = t, complete_lazy(t);
+                if (qual_class_ && qual_class_->is_struct()) {
+                    complete_lazy(qual_class_);
+                    cls = qual_class_->sd->nested_named(sym);
+                    if (!cls) {
+                        const StructDef* in = qual_class_->sd;
+                        if (in->name == sym || (in->tmpl && in->tmpl->name == sym)) {
+                            cls = qual_class_;
+                        } else if (Type* t = base_member_type(qual_class_, sym, 0); t && t->is_class()) {
+                            cls = t, complete_lazy(t);
+                        } else {
+                            class_or_base(qual_class_, [&](Type* c) {
+                                complete_lazy(c);
+                                Type* t = c->sd->nested_named(sym);
+                                if (t && t->is_class()) return cls = t, complete_lazy(t), true;
+                                return false;
+                            });
+                        }
+                    }
                 }
                 if (injected) cls = injected, injected = nullptr;
                 if (!cls && qe && qe->kind == EntryKind::Type) cls = static_cast<Type*>(qe->p);
@@ -4349,9 +4460,12 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                 u8 ecv = (pcv & Var::obj_const ? Type::cv_const : 0) | (pcv & Var::obj_vol ? Type::cv_volatile : 0);
                 pt = !cxx() && c_pconst ? const_ptr(pt->base)
                                         : ptr(cxx() && ecv ? Types::qual(pt->base, ecv) : pt->base);
-                if (cxx()) pcv &= u8(~(Var::obj_const | Var::obj_vol));
+                if (cxx()) pcv &= u8(~(Var::obj_const | Var::obj_vol | Var::pointee_const | Var::ptr_restrict));
                 c_pconst = false;
                 if (cxx() && (ecv & Type::cv_const)) pcv |= Var::pointee_const;
+#if defined(FTL_ABI_WIN64)
+                if (cxx()) pcv |= Var::ptr_top_const;
+#endif
             }
             if (pt->kind == TypeKind::Func) pt = ptr(pt);
             if (pt->kind == TypeKind::Struct) {
@@ -4684,6 +4798,9 @@ void Parser::using_directive() {
         if (cur_ns_ && depth() == 0 && !nss_[cur_ns_].using_std_pos) {
             nss_[cur_ns_].using_std_pos = in_runtime() || pos_ < user_start_ ? SIZE_MAX : pos_;
             forget_all_lookups();
+        } else if (depth() > 0) {
+            block_using_std_.push_back(depth());
+            forget_all_lookups();
         }
         return;
     }
@@ -4840,8 +4957,24 @@ void Parser::using_declaration() {
     note_lookup_change();
     bool more = peek(end + 1).kind == Tok::Comma;
     bool lib = q == -2 && cur_ns_ != 0 && depth() == 0 && nss_.size() > 1;
-    if (q == -2 && depth() > 0 && peek(end).kind == Tok::Ident)
+    if (q == -2 && depth() > 0 && peek(end).kind == Tok::Ident) {
         lib_usings_.push_back({depth(), peek(end).sym});
+        if (peek(end + 1).kind == Tok::Semi || more) {
+            if (const Entry* se = lookup_q(-2, peek(end).sym); se && !se->rt) {
+                pos_ += end;
+                SrcLoc sl = peek().loc();
+                u32 sym = next().sym;
+                if (more) {
+                    next();
+                    using_declaration();
+                } else {
+                    expect(Tok::Semi);
+                }
+                bring(sym, Entry(*se), sl);
+                return;
+            }
+        }
+    }
     if (q >= 0 && is_ident(S_operator, end)
         && peek(end + 1).kind != Tok::Semi) {
         pos_ += end + 1;
@@ -5953,7 +6086,7 @@ void Parser::top_level() {
     if (is(Tok::KwUsing)) {
         next();
         if (accept(Tok::KwNamespace)) {
-            if (!in_runtime() && peek().kind == Tok::Ident && peek().sym == S_std)
+            if (!in_runtime() && !cur_ns_ && depth() == 0 && peek().kind == Tok::Ident && peek().sym == S_std)
                 using_std_ = true, using_std_at_.push_back(pos_);
             using_directive();
             return;
@@ -6001,21 +6134,23 @@ void Parser::top_level() {
                 auto make = [&](auto& self, Type* c) -> void {
                     complete_lazy(c);
                     for (Func* m : c->sd->methods) {
-                        if (m->cls != c || m->body || m->tmpl_inst || m->implicit || m->defaulted || m->req_unsat
+                        if (m->cls != c || m->tmpl_inst || m->implicit || m->defaulted || m->req_unsat
                             || !deferred_constraint_holds(m))
                             continue;
-                        if (m->lazy) continue;
+                        m->explicit_inst = true;
+                        if (m->body) continue;
+                        if (!lex_options.coff && m->lazy) continue;
                         if (m->queued) lazy_queue_.push_back(m);
                         else use(m);
                     }
                     for (auto& [sym, n] : c->sd->nested)
                         if (n->is_struct() && n->sd && n->sd->outer == c) self(self, n);
                 };
-                if ((unit_base_files.size() > 1 || parse_setup.main_optional) && t->is_struct() && t->sd && t->sd->tmpl) make(make, t);
+                if ((lex_options.coff || unit_base_files.size() > 1 || parse_setup.main_optional) && t->is_struct() && t->sd && t->sd->tmpl) make(make, t);
             }
         } else if (k == 1 && !in_runtime()) {
             auto define = [&](Func* f) {
-                if (!deleted_instance(f)) use(f);
+                if (!deleted_instance(f)) f->explicit_inst = true, use(f);
             };
             bool made = false;
             auto param_type = [&] {
@@ -6029,18 +6164,108 @@ void Parser::top_level() {
             usize ov_end = 0;
             for (usize j = pos_ + 1; toks_[j].kind != Tok::Semi && toks_[j].kind != Tok::Eof && toks_[j].kind != Tok::LParen; ++j) {
                 if (toks_[j].kind == Tok::Ident && toks_[j + 1].kind == Tok::Lt && toks_[j - 1].kind == Tok::ColonColon
-                    && toks_[j - 2].kind == Tok::Ident && (unit_base_files.size() > 1 || parse_setup.main_optional))
+                    && toks_[j - 2].kind == Tok::Ident
+                    && (lex_options.coff || unit_base_files.size() > 1 || parse_setup.main_optional))
                     if (Type* c = qualified_class_before(j - 2); c && c->is_struct() && c->sd && !c->sd->tmpl) {
-                        TemplateDef* mt = nullptr;
+                        Vec<TemplateDef*> mts;
                         lazy_named(c->sd, toks_[j].sym);
                         for (TemplateDef* m : c->sd->member_templates)
-                            if (m->name == toks_[j].sym && !m->is_class) mt = mt ? nullptr : m;
-                        if (!mt) break;
-                        pos_ = j + 1;
-                        Vec<TArg> args = template_args(mt, parse_template_arg_list(mt));
-                        if (Func* f = any_dependent(args) ? nullptr : instantiate_func(mt, args)) define(f), made = true;
+                            if (m->name == toks_[j].sym && !m->is_class) mts.push_back(m);
+                        if (mts.empty()) break;
+                        if (mts.size() == 1) {
+                            pos_ = j + 1;
+                            Vec<TArg> args = template_args(mts[0], parse_template_arg_list(mts[0]));
+                            if (Func* f = any_dependent(args) ? nullptr : instantiate_func(mts[0], args))
+                                define(f), made = true;
+                            break;
+                        }
+                        if (lex_options.coff) {
+                            pos_ = j + 1;
+                            Vec<TArg> given = parse_template_arg_list(mts[0]);
+                            usize ae = angle_end(j + 1);
+                            if (toks_[ae].kind == Tok::LParen) {
+                                pos_ = ae + 1;
+                                ThinVec<Type*> pts;
+                                push_scope();
+                                enter_class_scope(c);
+                                if (!is(Tok::RParen) && !(is(Tok::KwVoid) && peek(1).kind == Tok::RParen))
+                                    for (pts.push_back(param_type()); accept(Tok::Comma);) pts.push_back(param_type());
+                                expect(Tok::RParen);
+                                bool is_c = accept(Tok::KwConst);
+                                pop_scope();
+                                Type* ty = func(void_type, std::move(pts), false);
+                                for (TemplateDef* m : mts) {
+                                    Vec<TArg> got = given;
+                                    softly([&] { return deduce_spec_rest(m, got, ty), true; });
+                                    if (got.size() != m->params.size() || any_dependent(got)) continue;
+                                    Func* f = nullptr;
+                                    softly([&] { return f = instantiate_func(m, template_args(m, got)), f != nullptr; });
+                                    if (f && f->const_method == is_c && same_visible_params(f, ty)) {
+                                        define(f);
+                                        made = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                         break;
                     }
+                if (lex_options.coff && toks_[j].kind == Tok::Ident && toks_[j + 1].kind == Tok::Lt) {
+                    const Entry* ce = nullptr;
+                    if (j > pos_ + 2 && toks_[j - 1].kind == Tok::ColonColon) {
+                        usize s = j;
+                        while (s >= pos_ + 2 && toks_[s - 1].kind == Tok::ColonColon && toks_[s - 2].kind == Tok::Ident) s -= 2;
+                        if (s >= pos_ + 1 && toks_[s - 1].kind == Tok::ColonColon) --s;
+                        usize sv = pos_;
+                        pos_ = s;
+                        usize qe = 0;
+                        int q = qual_chain(0, &qe);
+                        pos_ = sv;
+                        if (q >= 0 && s + qe == j) ce = lookup_in(u32(q), toks_[j].sym);
+                    } else {
+                        ce = lookup(toks_[j].sym);
+                    }
+                    if (ce && ce->kind == EntryKind::Template && static_cast<TemplateDef*>(ce->p)->is_class) {
+                        usize ae = angle_end(j + 1);
+                        if (toks_[ae].kind == Tok::ColonColon && toks_[ae + 1].kind == Tok::Ident
+                            && toks_[ae + 1].sym != toks_[j].sym && toks_[ae + 2].kind == Tok::LParen) {
+                            auto* ctd = static_cast<TemplateDef*>(ce->p);
+                            pos_ = j + 1;
+                            Vec<TArg> cargs = template_args(ctd, parse_template_arg_list(ctd));
+                            if (!any_dependent(cargs)) {
+                                Type* cls = instantiate_class(ctd, cargs);
+                                complete_lazy(cls);
+                                u32 mname = toks_[ae + 1].sym;
+                                lazy_named(cls->sd, mname);
+                                pos_ = ae + 3;
+                                ThinVec<Type*> pts;
+                                push_scope();
+                                enter_class_scope(cls);
+                                if (!is(Tok::RParen) && !(is(Tok::KwVoid) && peek(1).kind == Tok::RParen))
+                                    for (pts.push_back(param_type()); accept(Tok::Comma);) pts.push_back(param_type());
+                                expect(Tok::RParen);
+                                bool is_c = accept(Tok::KwConst);
+                                u8 rq = accept(Tok::AmpAmp) ? 2 : accept(Tok::Amp) ? 1 : 0;
+                                pop_scope();
+                                Type* ty = func(void_type, std::move(pts), false);
+                                for (Func* m : cls->sd->methods) {
+                                    if (m->cls != cls || m->method != mname || m->inst_of
+                                        || m->const_method != is_c || m->ref_qual != rq)
+                                        continue;
+                                    if (!same_visible_params(m, ty)) continue;
+                                    m->explicit_inst = true;
+                                    if (!m->body) {
+                                        if (m->queued) lazy_queue_.push_back(m);
+                                        else use(m);
+                                    }
+                                    made = true;
+                                    break;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
                 if (toks_[j].kind != Tok::Ident || toks_[j + 1].kind != Tok::Lt) continue;
                 bool qualified = toks_[j - 1].kind == Tok::ColonColon;
                 usize end = 0;
@@ -6061,7 +6286,7 @@ void Parser::top_level() {
                     break;
                 }
                 if (usize e = td->is_class ? angle_end(j + 1) : 0; e && toks_[e].kind == Tok::ColonColon && !made
-                    && (unit_base_files.size() > 1 || parse_setup.main_optional)) {
+                    && (lex_options.coff || unit_base_files.size() > 1 || parse_setup.main_optional)) {
                     bool dtor = toks_[e + 1].kind == Tok::Tilde;
                     if (toks_[e + 1 + dtor].sym != toks_[j].sym || toks_[e + 2 + dtor].kind != Tok::LParen) continue;
                     pos_ = j + 1;
@@ -6082,7 +6307,7 @@ void Parser::top_level() {
                 for (TemplateDef* t = td; t; t = t->next) n += !t->fwd_decl || t->def;
                 for (TemplateDef* t = td; t && n == 1; t = t->next)
                     if (!t->fwd_decl || t->def) td = t;
-                if (n > 1 && (unit_base_files.size() > 1 || parse_setup.main_optional))
+                if (n > 1 && (lex_options.coff || unit_base_files.size() > 1 || parse_setup.main_optional))
                     softly([&] {
                         pos_ = j + 1;
                         overloaded_args = template_args(td, parse_template_arg_list(td));
@@ -6142,7 +6367,7 @@ void Parser::top_level() {
                         define(f), made = true;
                 }
             }
-            if (!made && (unit_base_files.size() > 1 || parse_setup.main_optional)) {
+            if (!made && (lex_options.coff || unit_base_files.size() > 1 || parse_setup.main_optional)) {
                 pos_ = at + 1;
                 Vec<Pair<TemplateDef*, Vec<TArg>>> picks;
                 Type* ty = nullptr;
@@ -6248,6 +6473,7 @@ void Parser::top_level() {
             cur_ns_ = found;
         }
         while (is(Tok::Ident)) {
+            usize ns_tok_pos = pos_;
             u32 n = next().sym;
             if (n == S_std && cur_ns_ == 0 && is(Tok::LBrace)) {
                 in_user_std = true;
@@ -6289,7 +6515,7 @@ void Parser::top_level() {
                 auto is_ns = [](const Entry& x) { return x.kind == EntryKind::Namespace; };
                 if (n < table_.size() && any_of(table_[n], is_ns))
                     ns_dup_syms_.resize(max<usize>(ns_dup_syms_.size(), n + 1)), ns_dup_syms_[n] = true;
-                nss_.push_back({n, cur_ns_, inl, false, {}, {}, toks_[pos_ - 1].loc()});
+                nss_.push_back({n, cur_ns_, inl, false, {}, {}, toks_[pos_ - 1].loc(), 0, in_user_std || in_user_std_});
                 inline_nss_ |= inl;
                 u32 id = u32(nss_.size() - 1);
                 if ((in_user_std || in_user_std_) && cur_ns_ == 0
@@ -6297,6 +6523,11 @@ void Parser::top_level() {
                     std_ranges_ns_.push_back(id);
                 declare(n, EntryKind::Namespace, nullptr, id, peek().loc());
                 cur_ns_ = id;
+            }
+            if (!lx_.attrs.empty()) {
+                auto ait = std::ranges::lower_bound(lx_.attrs, u32(ns_tok_pos), {}, &LexResult::AttrRec::at);
+                if (ait != lx_.attrs.end() && ait->at == u32(ns_tok_pos) && ait->abi_tag)
+                    nss_[cur_ns_].abi_tag = (ait->abi_tag == 1) ? n : (ait->abi_tag - 2);
             }
             if (view_filter_ && !in_runtime() && cxx()) {
                 auto& v = tu_view_decls_[ns_view_key(cur_ns_)];
@@ -6387,7 +6618,11 @@ void Parser::top_level() {
             const Entry* e = qc ? nullptr : q >= 0 ? lookup_q(q, peek(k).sym) : lookup(peek(k).sym);
             if (e && e->kind == EntryKind::Namespace) q = int(e->value);
             else if (Type* c = e && e->kind == EntryKind::Type ? static_cast<Type*>(e->p)
-                               : qc && qc->is_struct()     ? qc->sd->nested_named(peek(k).sym)
+                               : qc && qc->is_struct()     ? [&] {
+                                     Type* f = qc->sd->nested_named(peek(k).sym);
+                                     if (!f) class_or_base(qc, [&](Type* bc) { complete_lazy(bc); return (f = bc->sd->nested_named(peek(k).sym)) != nullptr; });
+                                     return f;
+                                 }()
                                                            : nullptr;
                      c && c->is_struct())
                 qc = c;
@@ -6424,7 +6659,12 @@ void Parser::top_level() {
                         u32 nm = expect(Tok::Ident).sym;
                         TemplateDef* m = is(Tok::Lt) && cls->is_struct() ? nested_class_template(cls, nm) : nullptr;
                         if (m) cls = instantiate_class(m, template_args(m, parse_template_arg_list(m)));
-                        else if (cls->is_struct()) complete_lazy(cls), cls = cls->sd->nested_named(nm);
+                        else if (cls->is_struct()) {
+                            complete_lazy(cls);
+                            Type* in = cls->sd->nested_named(nm);
+                            if (!in) class_or_base(cls, [&](Type* bc) { complete_lazy(bc); return (in = bc->sd->nested_named(nm)) != nullptr; });
+                            cls = in;
+                        }
                         if (!cls || !cls->is_struct())
                             fatal(toks_[pos_ - 1].loc(), "unknown class '{}' in qualified name",
                                   interner().name(nm));
@@ -6465,6 +6705,11 @@ void Parser::top_level() {
             }
             Type* in = cls->sd->nested_named(peek(off + 2).sym);
             if (!in && !cls->sd->lazy) in = base_member_type(cls, peek(off + 2).sym, 0);
+            if (!in)
+                class_or_base(cls, [&](Type* bc) {
+                    complete_lazy(bc);
+                    return (in = bc->sd->nested_named(peek(off + 2).sym)) != nullptr;
+                });
             if (!in || !in->is_struct()) break;
             cls = in;
             off += 2;
@@ -6583,6 +6828,7 @@ void Parser::top_level() {
             LexResult::AttrRec attrs = in_runtime() || lx_.attrs.empty() ? LexResult::AttrRec{} : attrs_in(ds.from, pos_);
             usize code = global_init_ ? global_init_->body->list().size() : 0;
             note_section(g, ds.from, pos_);
+            if (ds.is_inline) g->is_inline = true;
             static_member_definition(g, dloc);
             if (attrs.init_prio && global_init_)
                 if (usize end = global_init_->body->list().size(); end > code) init_prio_code_.push_back({attrs.init_prio, code, end});
@@ -6605,6 +6851,12 @@ void Parser::top_level() {
                 else if (n == "char16_t") ty = char16_type;
                 else if (n == "char32_t") ty = char32_type;
                 else if (n == "wchar_t") ty = wchar_type;
+            }
+            if (cxx() && ty->is_enum && !ty->cv) {
+                if (auto it = enums_.find(ty); it != enums_.end() && it->second.anon) {
+                    it->second.anon = false;
+                    it->second.key = (cur_ns_ ? ns_prefix(cur_ns_) : String()) + String(interner().name(name));
+                }
             }
             declare(name, EntryKind::Type, typedef_type(ty), c_decl_const_ ? Entry::c_const_typedef : 0, dloc);
         } else if (ty->kind == TypeKind::Func) {
@@ -6637,15 +6889,33 @@ void Parser::top_level() {
                 const Vec<TemplateDef*> cands = spec_tds_;
                 for (int exact = 1; exact >= 0 && !best; --exact)
                     for (TemplateDef* td : cands) {
-                        if (given.size() > td->params.size()) continue;
+                        bool has_pack = !td->params.empty() && td->params.back().is_pack;
+                        if (!has_pack && given.size() > td->params.size()) continue;
+                        bool kind_ok = true;
+                        for (usize i = 0; i < given.size() && kind_ok; ++i) {
+                            const TParamDef& p =
+                                td->params[has_pack && i >= td->params.size() - 1 ? td->params.size() - 1 : i];
+                            const TArg& a = given[i];
+                            if (a.ty && a.ty->kind == TypeKind::TParam && a.ty->pack)
+                                kind_ok = p.is_pack && a.ty->ntv == (!p.is_type && !p.is_template);
+                            else if (p.is_template)
+                                kind_ok = a.tt() != nullptr;
+                            else if (p.is_type)
+                                kind_ok = a.ty != nullptr && !a.tt();
+                            else
+                                kind_ok = !a.ty && !a.tt();
+                        }
+                        if (!kind_ok) continue;
                         Vec<Expr*> none;
                         Vec<TArg> tmp;
                         if (!td->pattern) deduce(td, none, tmp);
                         if (!td->pattern || td->pattern->kind != TypeKind::Func
-                            || td->pattern->params.size() != ty->params.size())
+                            || (!has_pack && td->pattern->params.size() != ty->params.size()))
                             continue;
                         Vec<TArg> got = given;
+                        if (has_pack && got.size() + 1 >= td->params.size()) collapse_pack(td, got);
                         deduce_spec_rest(td, got, ty);
+                        if (has_pack && got.size() + 1 >= td->params.size()) collapse_pack(td, got);
                         bool full = got.size() == td->params.size();
                         for (usize i = got.size(); !full && i < td->params.size() && td->params[i].dflt_pos; ++i)
                             full = i + 1 == td->params.size();
@@ -6776,6 +7046,8 @@ void Parser::top_level() {
                     inst = f, ++td->func_epoch, forget_func_hits();
                     f->tmpl_inst = true;
                     f->inst_of = td;
+                    f->inst_args = template_args(td, spec_args_);
+                    if (lex_options.coff && !in_runtime() && !ds.is_inline && !f->declared_inline) f->explicit_inst = true;
                     if (td->deleted) kept_specs_.insert(f);
                     if (any_of(f->defaults, [](u32 d) { return d != 0; })) {
                         ThinVec<PlainPair<u32, TArg>> b;
@@ -6814,7 +7086,8 @@ void Parser::top_level() {
                             f->lazy = nullptr;
                             tu_defs_.erase(it);
                             forget_labels(f);
-                        } else if (!ds.is_inline && !ds.is_constexpr && !ds.is_consteval && weak_attr_ahead()) {
+                        } else if (!ds.is_inline && !(cxx() && f->declared_inline) && !ds.is_constexpr && !ds.is_consteval
+                                   && weak_attr_ahead()) {
                             tu_weak_later_.push_back({f, dloc, Types::signature(f)});
                             skip_braces();
                             return;
@@ -6822,10 +7095,11 @@ void Parser::top_level() {
                     }
                 }
                 if (f->body || (f->lazy && !cxx() && !f->runtime)) {
-                    bool inl = ds.is_inline || f->inline_friend
+                    bool hdr_static = cxx() && ds.is_static && (f->attrs & FnAttr::Internal) && !in_tu_main(dloc);
+                    bool inl = ds.is_inline || f->inline_friend || (cxx() && f->declared_inline) || hdr_static
                         || (cxx() && (ds.is_constexpr || ds.is_consteval || f->inline_unit == tu_count_ + 1));
                     if (tu_main_lines_) tu_redefinition(f, inl, dloc);
-                    if (!(tu_main_lines_ && inl && (f->declared_inline || f->constexpr_kind >= 2))) {
+                    if (!(tu_main_lines_ && inl && (f->declared_inline || f->constexpr_kind >= 2 || hdr_static))) {
                         if (!diag_quiet() && f->loc.line) diag_secondary(f->loc, 0, "first defined here");
                         fatal(dloc, "redefinition of '{}'", interner().name(f->name));
                     }
@@ -6899,7 +7173,7 @@ void Parser::tu_redefinition(Func* f, bool is_inline, SrcLoc loc) {
     if (it == tu_defs_.end() || it->second.unit == tu_count_ || diag_quiet()) return;
     const TuDef& first = it->second;
     String sig = Types::signature(f);
-    if (is_inline && (f->declared_inline || f->constexpr_kind >= 2)) {
+    if (is_inline && (f->declared_inline || f->constexpr_kind >= 2 || (cxx() && (f->attrs & FnAttr::Internal) && !in_tu_main(loc)))) {
         usize k = cxx() ? tu_first_difference(first.pos, pos_) : SIZE_MAX;
         if (k != SIZE_MAX && warn_on(Warn::Odr)) {
             diag_note_at(toks_[first.pos + k].loc(), "the definition in {} differs here",
@@ -6930,11 +7204,25 @@ usize Parser::tu_first_difference(usize a, usize b, bool to_semi, usize* in_body
     auto equal = [&](const Token& x, const Token& y) {
         bool same = x.kind == y.kind
             && (x.suffix == y.suffix || (x.kind == Tok::Ident && x.sym != S_union && ((x.suffix ^ y.suffix) & ~(SufGlobalStd | SufGlobalGap)) == 0));
-        if (same && (x.kind == Tok::StrLit || x.kind == Tok::PPNumber))
+        if (same && (x.kind == Tok::StrLit || x.kind == Tok::PPNumber)) {
             same = lx_.strings[x.str] == lx_.strings[y.str]
                 || (x.kind == Tok::StrLit && one_file_spelled_twice(lx_.strings[x.str], lx_.strings[y.str]))
                 || (cxx() && x.kind == Tok::StrLit && names_own_file(x) && names_own_file(y));
-        else if (same && (x.kind == Tok::Ident || x.kind == Tok::IntLit || x.kind == Tok::FloatLit || x.kind == Tok::CharLit))
+            if (!same && x.kind == Tok::StrLit) {
+                StringView sx = lx_.strings[x.str], sy = lx_.strings[y.str];
+                if (sx.find_first_of("/\\") != StringView::npos || sy.find_first_of("/\\") != StringView::npos) {
+                    auto base_lower = [](StringView s) {
+                        usize sl = s.find_last_of("/\\");
+                        StringView b = sl == StringView::npos ? s : s.substr(sl + 1);
+                        String r(b);
+                        for (char& ch : r) if (ch >= 'A' && ch <= 'Z') ch = char(ch + ('a' - 'A'));
+                        return r;
+                    };
+                    String bx = base_lower(sx), by = base_lower(sy);
+                    if (!bx.empty() && bx == by) same = true;
+                }
+            }
+        } else if (same && (x.kind == Tok::Ident || x.kind == Tok::IntLit || x.kind == Tok::FloatLit || x.kind == Tok::CharLit))
             same = x.ival == y.ival || (x.kind == Tok::Ident && std_bind_renamed(x.sym, y.sym));
         return same;
     };
@@ -7238,6 +7526,16 @@ Stmt* Parser::function_block(u32 fn_depth) {
     ctor_live_mark_ = SIZE_MAX;
     nrvo_var_ = nullptr;
     nrvo_ok_ = true;
+#if defined(FTL_ABI_WIN64)
+    usize win64_param_live = live_.size();
+    if (cxx() && fn_) {
+        for (usize pi = fn_->hidden; pi < fn_->params.size(); ++pi) {
+            Var* p = fn_->params[pi];
+            if (p && p->ty && p->ty->kind == TypeKind::Ref && p->ty->copy_in && elem_needs_dtor(p->ty->base))
+                live_.push_back({p, fn_depth + 1});
+        }
+    }
+#endif
     Stmt* b;
     usize after;
     ContractBody* checked = contracts_of(fn_) ? contract_body_begin() : nullptr;
@@ -7275,6 +7573,9 @@ Stmt* Parser::function_block(u32 fn_depth) {
     if (nrvo_flag_)
         b->list().insert(b->list().begin(), expr_stmt(assign(var_ref(nrvo_flag_, {}), int_lit(nrvo ? 1 : 0, int_type)), {}));
     if (checked) [[unlikely]] b = contract_body_end(checked, b);
+#if defined(FTL_ABI_WIN64)
+    while (live_.size() > win64_param_live && live_.back().depth > fn_depth) live_.pop_back();
+#endif
     leave_bodies(outer_bodies_.size() - 1);
     return b;
 }
@@ -7430,6 +7731,7 @@ Expr* Parser::register_static_dtor(Var* g, Expr* c, SrcLoc loc) {
         return c;
     if (!static_seq_) static_seq_ = new_global("__ftl_static_seq", long_type);
     Var* guard = new_global(String(interner().name(g->name)) + ".guard", long_type);
+    guard->internal_linkage = true;
     c = comma(
         c,
         assign(
@@ -7474,7 +7776,7 @@ void Parser::static_dtor_only(Var* g, usize n_objs, SrcLoc loc, bool lazy, bool 
 void Parser::to_static(Var* v, Func* f, const String& prefix) {
     f->locals.erase_value(v), std::erase(temps_, v);
     v->name = interner().intern(prefix + "." + std::to_string(static_counter_++));
-    v->global = true, v->is_temp = false, v->data().assign(v->ty->size, 0);
+    v->global = true, v->is_temp = false, v->internal_linkage = true, v->data().assign(v->ty->size, 0);
     prog_.globals.push_back(v);
 }
 
@@ -7700,6 +8002,12 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         Var* g = new_var(name, ty);
         g->loc = loc;
         g->global = true;
+        g->runtime = in_runtime();
+        g->ns = cur_ns_;
+        g->in_std = in_user_std_ || (cur_ns_ < nss_.size() && nss_[cur_ns_].in_std);
+        g->extern_c = user_extern_c_ || extern_c_;
+        g->is_inline = ds.is_inline;
+        g->internal_linkage = decl_internal_;
         g->tls = ds.is_tls;
         g->is_const = cxx() ? decl_const(ty, ds) : c_const;
         g->own_name = !in_runtime() && (decl_internal_ || (cur_ns_ && !user_extern_c_));
@@ -7823,16 +8131,18 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         fresh = true;
         if (tu_main_lines_ && (!ds.is_extern || init || paren) && !ds.is_inline && !decl_internal_) tu_var_definition(g, loc, !init && !paren);
     }
+    if (ds.is_inline) g->is_inline = true;
     if (g->header_static && g->has_init && (init || paren)) clear_initializer(g);
     g->align = u16(max<u32>(g->align, ds.align));
     if (lx_.sections) [[unlikely]]
         add_section(g, var_attrs_->section);
     if (ds.is_constinit) constinit_vars_.insert(g);
-    if (!ds.is_extern || init || paren) g->undefined = g->weak_undef = false;
+    bool selectany_def = cxx() && ds.is_inline && weak_definition();
+    if (!ds.is_extern || init || paren || selectany_def) g->undefined = g->weak_undef = false;
     else if (fresh && !in_runtime()) (weak_definition() || pragma_weak(name) ? g->weak_undef : g->undefined) = true;
     else if (g->undefined && weak_definition()) g->undefined = false, g->weak_undef = true;
     if (weak_definition() || pragma_weak(name)) made_weak(g);
-    if (tu_main_lines_ && ds.is_inline && cxx() && (!ds.is_extern || init || paren)) inline_var_defined_.insert(g);
+    if (tu_main_lines_ && ds.is_inline && cxx() && (!ds.is_extern || init || paren || selectany_def)) inline_var_defined_.insert(g);
     if (cxx() && ty->kind == TypeKind::Ref) {
         if (paren && args.size() == 1) init = args[0];
         else if (paren && args.size() > 1) {
@@ -7854,7 +8164,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         }
         return;
     }
-    if (cxx() && ds.is_extern && !init && !paren) {
+    if (cxx() && ds.is_extern && !init && !paren && !selectany_def) {
         g->tls_undef = fresh && g->tls && !in_runtime();
         return;
     }
@@ -7872,6 +8182,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         && (needs_construction(ty) || paren || (init && !constant_init(init)) || ty->needs_zero_init()
             || (cxx() && init && init->kind == ExprKind::InitList && ty->sd && (!ty->sd->bases.empty() || based(based, ty)))
             || (init && holds_reference(ty)))) {
+        bool was_ref = g->referenced;
         Expr* c;
         if (paren) {
             c = construct(ty, var_ref(g, loc), args, loc);
@@ -7899,7 +8210,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
             constinit_dynamic(g, c, loc);
             if (constant_initialization(g, c)) return;
             if (!had && g->has_init) {
-                global_init_->body->list().push_back(expr_stmt(register_static_dtor(g, c, loc), loc));
+                push_static_init(g, register_static_dtor(g, c, loc), loc, false, was_ref);
                 return;
             }
         }
@@ -7907,7 +8218,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
             collect_inits_.push_back({g, c, global_init_});
             return;
         }
-        global_init_->body->list().push_back(expr_stmt(register_static_dtor(g, c, loc), loc));
+        push_static_init(g, register_static_dtor(g, c, loc), loc, false, was_ref);
         return;
     }
     if (paren && !args.empty()) init = args[0];
@@ -7934,7 +8245,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         }
         if (ds.is_constexpr && !(full_dtor(et) && et->sd->dtor_observable)) constexpr_failed(name, loc);
         constinit_dynamic(g, c, loc);
-        global_init_->body->list().push_back(expr_stmt(register_static_dtor(g, c, loc), loc));
+        push_static_init(g, register_static_dtor(g, c, loc), loc, false, false);
         return;
     }
     if (dynamic && ty->kind == TypeKind::Array && init && init->kind == ExprKind::InitList && cxx()
@@ -9046,9 +9357,9 @@ Func* Parser::three_way_array_helper(Type* et, int* category) {
     Stmt* loop = count_loop(i, h[2], loc);
     usize tm = temps_.size();
     Expr* c = three_way(index(var_ref(a, loc), var_ref(i, loc), loc), index(var_ref(b, loc), var_ref(i, loc), loc), loc);
-    *category = max(0, ordering_kind(c->ty));
+    *category = max(0, ordering_cat(c->ty));
     three_way_cats_[h.f] = *category;
-    Stmt* set = expr_stmt(with_temps(tm, assign(var_ref(t, loc), cast(c, int_type))), loc);
+    Stmt* set = expr_stmt(with_temps(tm, assign(var_ref(t, loc), ordering_to_int(c, loc))), loc);
     Stmt* s = mk_stmt(StmtKind::If, loc);
     s->expr = bin(ExprKind::Ne, cmp_type(), var_ref(t, loc), int_lit(0, int_type));
     s->body = return_of(var_ref(t, loc), loc);
@@ -9429,8 +9740,12 @@ Expr* Parser::new_expr(SrcLoc loc) {
                 place = nullptr;
                 place_args.clear();
             } else {
-                swap(pargs[0], pargs[1]);
-                place = rt_call("aligned_alloc", pargs, loc);
+                if (lex_options.coff) {
+                    place = rt_call("__ftl_win_op_new_aligned", {cast(pargs[0], ulong_type), pargs[1]}, loc);
+                } else {
+                    swap(pargs[0], pargs[1]);
+                    place = rt_call("aligned_alloc", pargs, loc);
+                }
                 lib_aligned = true;
                 place_args = pargs;
             }
@@ -9683,8 +9998,15 @@ Expr* Parser::new_expr(SrcLoc loc) {
         null_ok = !placed && place && last_user_alloc_ && last_user_alloc_->is_noexcept;
         if (Expr* v = nothrow && !placed ? nothrow_via(place, int_lit(t->size ? t->size : 1, ulong_type, loc), loc) : nullptr)
             place = v, null_ok = via = true;
-        if (!place && t->align > 16)
-            place = alloc_mark(rt_call("aligned_alloc", {int_lit(t->align, ulong_type, loc), int_lit(t->size ? t->size : 1, ulong_type, loc)}, loc), 1);
+        if (lex_options.coff) {
+            if (!place && t->align > lex_options.new_align)
+                place = alloc_mark(rt_call("__ftl_win_op_new_aligned", {int_lit(t->size ? t->size : 1, ulong_type, loc), int_lit(t->align, ulong_type, loc)}, loc), 1);
+            else if (!place && !nothrow)
+                place = alloc_mark(rt_call("__ftl_win_op_new", {int_lit(t->size ? t->size : 1, ulong_type, loc)}, loc), 1);
+        } else {
+            if (!place && t->align > 16)
+                place = alloc_mark(rt_call("aligned_alloc", {int_lit(t->align, ulong_type, loc), int_lit(t->size ? t->size : 1, ulong_type, loc)}, loc), 1);
+        }
         p = new_temp(ptr(t), loc);
         if (exc_active_ && fn_ && (!placed || del_fn)) {
             push_release({.t = t, .p = p, .del = del_fn, .args = std::move(del_args), .op = "operator delete", .loc = loc, .global = global, .nothrow = nothrow && !del_fn});
@@ -9910,10 +10232,16 @@ Expr* Parser::array_new(Type* t, Expr* n, SrcLoc loc, Expr* list, bool zero, boo
         : rt_call(zero ? "__ftl_alloc" : "__ftl_alloc_raw", {bytes}, loc);
     alloc_mark(raw, 2);
     Expr* al = align ? align : int_lit(t->align, ulong_type, loc);
-    Expr* over = !align && t->align <= 16 ? nullptr
-        : throws && !nothrow_new_
-        ? lib_call("__ftl_new_handled", {cast(bytes, ulong_type), cast(al, ulong_type), int_lit(0, bool_type, loc)}, loc)
-        : rt_call(nothrow_new_ ? "aligned_alloc" : "__ftl_alloc_aligned", {al, cast(bytes, ulong_type)}, loc);
+    Expr* over = lex_options.coff
+        ? ((align || t->align > lex_options.new_align)
+            ? rt_call("__ftl_win_op_new_arr_aligned", {cast(bytes, ulong_type), cast(al, ulong_type)}, loc)
+            : !nothrow_new_
+            ? rt_call("__ftl_win_op_new_arr", {cast(bytes, ulong_type)}, loc)
+            : nullptr)
+        : (!align && t->align <= 16 ? nullptr
+            : throws && !nothrow_new_
+            ? lib_call("__ftl_new_handled", {cast(bytes, ulong_type), cast(al, ulong_type), int_lit(0, bool_type, loc)}, loc)
+            : rt_call(nothrow_new_ ? "aligned_alloc" : "__ftl_alloc_aligned", {al, cast(bytes, ulong_type)}, loc));
     if (over) alloc_mark(over, 2);
     last_user_alloc_ = nullptr;
     Expr* u = align ? nullptr : user_alloc_aligned(t, "operator new[]", {cast(bytes, ulong_type)}, loc, global);
@@ -10055,6 +10383,15 @@ Expr* Parser::class_release(Type* t, Expr* mem, Expr* dyn_size, bool is_array, b
     if (!u) u = user_alloc(t, op, {mem}, loc, global);
     if (!u && alloc_ops_ && (!is_array || dyn_size || !members.empty())) u = user_alloc(t, op, {mem, size}, loc, global);
     if (!u && is_array) u = user_alloc(t, "operator delete", {mem}, loc, true);
+    if (lex_options.coff) {
+        if (!u) {
+            if (t->align > lex_options.new_align)
+                return rt_call(is_array ? "__ftl_win_op_del_arr_aligned" : "__ftl_win_op_del_aligned",
+                               {mem, int_lit(t->align, ulong_type, loc)}, loc);
+            return rt_call(is_array ? "__ftl_win_op_del_arr" : "__ftl_win_op_del", {mem}, loc);
+        }
+        return u;
+    }
     return u ? u : rt_call("free", {mem}, loc);
 }
 
@@ -10142,6 +10479,20 @@ Expr* Parser::delete_expr(SrcLoc loc) {
     } else if (owning) {
         body = comma(destroy_any(deref(var_ref(pv, loc), loc)), release(var_ref(pv, loc)));
     } else if (vdtor) {
+        if (lex_options.coff && !is_array) {
+            Func* vd = nullptr;
+            for (Func* v : t->sd->vtable)
+                if (v->method == S_dtor) { vd = v; break; }
+            if (vd) {
+                Vec<Expr*> dargs{var_ref(pv, loc)};
+                Expr* dc = virtual_call(vd, dargs, loc);
+                dc->ival = 1; // Deleting destructor: Win64 flags=1, Itanium D0 (vslot+1)
+                body = dc;
+            } else {
+                body = comma(destroy_releasing(pv, nullptr, global, loc), release(var_ref(pv, loc)));
+            }
+        } else
+        {
         Var* cid = new_temp(int_type, loc);
         Expr* get = assign(var_ref(cid, loc), member(deref(var_ref(pv, loc), loc), t->sd->cid_offset, int_type));
         if (alloc_ops_)
@@ -10170,6 +10521,7 @@ Expr* Parser::delete_expr(SrcLoc loc) {
                 cast(int_lit(0, int_type, loc), void_type), cast(body, void_type)}, loc);
         }
         body = comma(comma(get, set_top), body);
+        }
     } else {
         body = comma(destroy_releasing(pv, nullptr, global, loc), release(var_ref(pv, loc)));
     }

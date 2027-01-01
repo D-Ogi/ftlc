@@ -385,13 +385,80 @@ Type* Parser::ordering_type(int k) {
     return ordering_types_[k];
 }
 
+Type* Parser::std_ordering_class(int k) const {
+    if (!cxx() || k < 0 || k > 2) return nullptr;
+    u32 sym = k == 0 ? S_strong_ordering : k == 1 ? S_weak_ordering : S_partial_ordering;
+    const Entry* e = lookup_q(qual_std, sym);
+    if (!e || e->kind != EntryKind::Type) return nullptr;
+    Type* t = Types::unqual(static_cast<Type*>(e->p));
+    return t->is_struct() && t->sd && t->sd->complete ? t : nullptr;
+}
+
+int Parser::std_ordering_class_kind(const Type* t) const {
+    if (!t || !t->is_struct() || !t->sd) return -1;
+    t = Types::unqual(const_cast<Type*>(t));
+    for (int k = 0; k < 3; ++k)
+        if (Type* c = std_ordering_class(k); c && c->sd == t->sd) return k;
+    return -1;
+}
+
+Expr* Parser::make_ordering_value(int k, Expr* v, SrcLoc loc) {
+    Type* cls = std_ordering_class(k);
+    if (!cls) return cast(v, ordering_type(k));
+    auto find_static = [&](StringView name) -> Var* {
+        u32 sym = interner().intern(name);
+        for (const auto& [n, sv] : cls->sd->statics)
+            if (n == sym) return sv;
+        return nullptr;
+    };
+    Var* less_v = find_static("less");
+    Var* eq_v = find_static(k == 0 ? "equal" : "equivalent");
+    Var* gt_v = find_static("greater");
+    Var* unord_v = k == 2 ? find_static("unordered") : nullptr;
+    if (!less_v || !eq_v || !gt_v || (k == 2 && !unord_v))
+        return cast(v, ordering_type(k));
+    Var* tv = new_temp(int_type, loc);
+    Var* rv = prvalue_temp(cls, loc);
+    auto set_rv = [&](Var* sv) {
+        return comma(assign(var_ref(rv, loc), use_var(sv, loc)), int_lit(0, int_type, loc));
+    };
+    Expr* pick = nullptr;
+    if (k == 2) {
+        pick = cond_of({int_type, bin(ExprKind::Lt, cmp_type(), var_ref(tv, loc), int_lit(0, int_type, loc)),
+                        set_rv(less_v),
+                        cond_of({int_type, bin(ExprKind::Eq, cmp_type(), var_ref(tv, loc), int_lit(0, int_type, loc)),
+                                 set_rv(eq_v),
+                                 cond_of({int_type, bin(ExprKind::Eq, cmp_type(), var_ref(tv, loc), int_lit(1, int_type, loc)),
+                                          set_rv(gt_v), set_rv(unord_v)}, loc)}, loc)}, loc);
+    } else {
+        pick = cond_of({int_type, bin(ExprKind::Lt, cmp_type(), var_ref(tv, loc), int_lit(0, int_type, loc)),
+                        set_rv(less_v),
+                        cond_of({int_type, bin(ExprKind::Gt, cmp_type(), var_ref(tv, loc), int_lit(0, int_type, loc)),
+                                 set_rv(gt_v), set_rv(eq_v)}, loc)}, loc);
+    }
+    return comma(comma(assign(var_ref(tv, loc), v), pick), var_ref(rv, loc));
+}
+
+Expr* Parser::ordering_to_int(Expr* c, SrcLoc loc) {
+    if (!c->ty->is_class()) return cast(c, int_type);
+    Var* tv = new_temp(c->ty, loc);
+    Expr* zero = int_lit(0, int_type, loc);
+    Expr* lt = cast(binary(ExprKind::Lt, var_ref(tv, loc), zero, loc), bool_type);
+    Expr* eq = cast(binary(ExprKind::Eq, var_ref(tv, loc), zero, loc), bool_type);
+    Expr* gt = cast(binary(ExprKind::Gt, var_ref(tv, loc), zero, loc), bool_type);
+    return comma(assign(var_ref(tv, loc), c),
+                 cond_of({int_type, lt, int_lit(-1, int_type, loc),
+                          cond_of({int_type, eq, int_lit(0, int_type, loc),
+                                   cond_of({int_type, gt, int_lit(1, int_type, loc), int_lit(2, int_type, loc)}, loc)}, loc)}, loc));
+}
+
 bool Parser::is_ordering_name(const Token& t, int q) const {
     if (t.kind != Tok::Ident) return false;
     if (!spec_name(t.sym)) {
         need_decl(t.sym);
         return false;
     }
-    const Entry* e = q == qual_std ? nullptr : q >= 0 ? lookup_in(u32(q), t.sym) : lookup(t.sym);
+    const Entry* e = q == qual_std ? lookup_q(qual_std, t.sym) : q >= 0 ? lookup_in(u32(q), t.sym) : lookup(t.sym);
     return !e && (t.sym == S_strong_ordering || t.sym == S_weak_ordering || t.sym == S_partial_ordering);
 }
 
@@ -603,8 +670,8 @@ bool Parser::reachable_local(const Var* v) const { return fn_ && contains(fn_->l
 Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
     auto [q0, a1, b_end, t0, t1, assign_after] = syntax;
     auto folded_const_beside_lvalue = [&](const Expr* x, Expr* y) {
-        return folded_var(x) && !y->xvalue
-            && (designates_lvalue(y) || (folded_var(y) && !y->var->nttp && !x->var->nttp && !in_runtime()))
+        return folded_var(x) && !(x->var->global && x->var->undefined) && !y->xvalue
+            && (designates_lvalue(y) || (folded_var(y) && !(y->var->global && y->var->undefined) && !y->var->nttp && !x->var->nttp && !in_runtime()))
             && same_type(Types::unqual(x->ty), Types::unqual(y->ty));
     };
     if (cxx() && fn_ && folded_const_beside_lvalue(a, b)) {
@@ -821,7 +888,8 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
             if (!exact && m->inst_of && arm_converts_to_class(y, cls)) return false;
             if (!exact && m->inst_of && (soft_depth > 0 || !in_runtime())) {
                 int n = 0;
-                for (Type* t : {Types::int_type, Types::uint_type, Types::long_type, Types::ulong_type, Types::llong_type,
+                for (Type* t : {Types::int_type, Types::uint_type, Types::c_long_type, Types::c_ulong_type,
+                                Types::long_type, Types::ulong_type, Types::llong_type,
                                 Types::ullong_type, Types::float_type, Types::double_type, Types::ldouble_type}) {
                     instantiate_conversion(x->ty, t);
                     n += operand_conversion(x, [&](Type* r) { return same_type(Types::unqual(unref(r)), t); }) != nullptr;
@@ -1221,11 +1289,15 @@ Expr* Parser::three_way(Expr* l, Expr* r, SrcLoc loc, bool written) {
                                   int_lit(0, int_type, loc), lt}, loc), ordering_type(decl_cat));
             }
             if (!c) c = three_way(side(pl), side(pr), loc, true);
-            if (decl_cat >= 0 && c->ty->is_class()) c = cast(c, ordering_type(decl_cat));
-            int k = ordering_kind(c->ty);
+            int k = ordering_cat(c->ty);
+            if (k < 0 && decl_cat >= 0 && c->ty->is_class()) {
+                Type* target = std_ordering_class(decl_cat);
+                c = cast(c, target ? target : ordering_type(decl_cat));
+                k = ordering_cat(c->ty);
+            }
             if (k < 0 && decl_cat < 0 && t->is_class() && t->sd->user_class) deleted();
             if (k > cat) cat = k;
-            parts.push_back(cast(c, int_type));
+            parts.push_back(ordering_to_int(c, loc));
         };
         for (const BaseSpec& b : cls->sd->bases) {
             const VBase* vb = nullptr;
@@ -1244,17 +1316,21 @@ Expr* Parser::three_way(Expr* l, Expr* r, SrcLoc loc, bool written) {
             v = select(int_type, nonzero, var_ref(t, loc), v, loc);
         }
         if (decl_cat >= 0 && cat > decl_cat) deleted();
-        return cast(comma(pre, default_cmp_end(v, copies, loc)), ordering_type(decl_cat >= 0 ? decl_cat : cat));
+        return make_ordering_value(decl_cat >= 0 ? decl_cat : cat, comma(pre, default_cmp_end(v, copies, loc)), loc);
     }
     auto reversed = [&](Expr* u) {
+        if (u->ty->is_class()) {
+            if (Expr* r0 = user_operator("operator<=>", {int_lit(0, int_type, loc), u}, loc)) return r0;
+        }
         Var* t = new_temp(int_type, loc);
         Expr* c = cond_of({int_type, bin(ExprKind::Eq, cmp_type(), var_ref(t, loc), int_lit(2, int_type, loc)),
             int_lit(2, int_type, loc), un(ExprKind::Neg, int_type, var_ref(t, loc))}, loc);
-        Expr* v = comma(assign(var_ref(t, loc), cast(u, int_type)), c);
+        Expr* v = comma(assign(var_ref(t, loc), ordering_to_int(u, loc)), c);
+        if (int k = std_ordering_class_kind(u->ty); k >= 0) return make_ordering_value(k, v, loc);
         return ordering_kind(u->ty) >= 0 ? cast(v, u->ty) : v;
     };
     if (l->ty->is_enum || r->ty->is_enum) {
-        if (Expr* u = user_operator("operator<=>", {l, r}, loc)) return ordering_kind(u->ty) >= 0 ? u : cast(u, int_type);
+        if (Expr* u = user_operator("operator<=>", {l, r}, loc)) return ordering_kind(u->ty) >= 0 || u->ty->is_class() ? u : cast(u, int_type);
         if (Expr* u = cxx() && (scoped_enum(Types::unqual(l->ty)) || scoped_enum(Types::unqual(r->ty)))
                           ? user_operator("operator<=>", {r, l}, loc) : nullptr)
             return reversed(u);
@@ -1279,7 +1355,7 @@ Expr* Parser::three_way(Expr* l, Expr* r, SrcLoc loc, bool written) {
             Expr* lt3 = bin(ExprKind::Mul, int_type, lt, int_lit(3, int_type, loc));
             v = bin(ExprKind::Sub, int_type, bin(ExprKind::Sub, int_type, ne2, gt), lt3);
         }
-        res = cast(comma(pre, v), ordering_type(ct->is_float() ? 2 : 0));
+        res = make_ordering_value(ct->is_float() ? 2 : 0, comma(pre, v), loc);
     } else if (Expr* sv = is_str_view(l->ty) || is_str_view(r->ty)
                    ? str_view_compare(ExprKind::Comma, l, r, loc)
                    : nullptr) {
@@ -1287,7 +1363,7 @@ Expr* Parser::three_way(Expr* l, Expr* r, SrcLoc loc, bool written) {
     } else if (Expr* u = !nums && (is_class_like(l->ty) || is_class_like(r->ty)) && !reversed_best()
                    ? user_operator("operator<=>", {l, r}, loc)
                    : nullptr) {
-        res = ordering_kind(u->ty) >= 0 || written ? u : cast(u, int_type);
+        res = ordering_kind(u->ty) >= 0 || u->ty->is_class() || written ? u : cast(u, int_type);
     } else if (Expr* u = ordering_kind(r->ty) >= 0                      ? r
                          : cxx() && !nums && (is_class_like(r->ty) || is_class_like(l->ty)) ? user_operator("operator<=>", {r, l}, loc)
                                                          : nullptr) {
@@ -1311,7 +1387,7 @@ Expr* Parser::three_way(Expr* l, Expr* r, SrcLoc loc, bool written) {
             Var* t = new_temp(int_type, loc);
             Expr* gt = cast(bin(ExprKind::Gt, cmp_type(), var_ref(t, loc), int_lit(0, int_type)), int_type);
             Expr* lt = cast(bin(ExprKind::Lt, cmp_type(), var_ref(t, loc), int_lit(0, int_type)), int_type);
-            res = cast(comma(assign(var_ref(t, loc), c), bin(ExprKind::Sub, int_type, gt, lt)), ordering_type(0));
+            res = make_ordering_value(0, comma(assign(var_ref(t, loc), c), bin(ExprKind::Sub, int_type, gt, lt)), loc);
         }
     } else if (Expr *cl = l, *cr = r; cxx() && converted_to_defaulted_cmp(cl, cr, loc, 2)) {
         res = three_way(cl, cr, loc, written);
@@ -1328,7 +1404,7 @@ Expr* Parser::three_way(Expr* l, Expr* r, SrcLoc loc, bool written) {
         res = cond_of({int_type, cast(binary(ExprKind::Lt, l, r, loc), bool_type), int_lit(-1, int_type, loc),
                        cast(binary(ExprKind::Lt, r, l, loc), int_type)}, loc);
         bool ld = is_sf(unref(l->ty)) || is_sf(unref(r->ty));
-        if (r->ty->is_ptr() || (r->ty->kind == TypeKind::Array && l->ty->is_ptr())) res = cast(res, ordering_type(0));
+        if (r->ty->is_ptr() || (r->ty->kind == TypeKind::Array && l->ty->is_ptr())) res = make_ordering_value(0, res, loc);
         else if (ld || (cxx() && is_class_like(unref(l->ty)) && is_class_like(unref(r->ty)))) {
             int cat = ld ? 2 : synth_class_cat(unref(l->ty), loc, synth_depth_);
             if (cat == 2) {
@@ -1341,7 +1417,7 @@ Expr* Parser::three_way(Expr* l, Expr* r, SrcLoc loc, bool written) {
                 Expr* ne = bin(ExprKind::Mul, int_type, cast(binary(ExprKind::Ne, l, r, loc), int_type), int_lit(2, int_type, loc));
                 res = comma(gl, select(int_type, any, d, ne, loc));
             }
-            res = cast(res, ordering_type(cat));
+            res = make_ordering_value(cat, res, loc);
         }
         if (pre) res = comma(pre, res);
     }
@@ -1371,7 +1447,7 @@ int Parser::synth_cat(Type* e, SrcLoc loc, int depth) {
     Override in(sd ? sd->in_synth_cat : none, true);
     Override at(synth_depth_, depth);
     Expr* x = deref(cast(int_lit(0, long_type, loc), ptr(e)), loc);
-    int k = ordering_kind(three_way(x, x, loc)->ty);
+    int k = ordering_cat(three_way(x, x, loc)->ty);
     return k >= 0 ? k : 1;
 }
 
@@ -1795,10 +1871,11 @@ Expr* Parser::unary_full() {
                 bool is_new = is_ident(S_new, 1);
                 pos_ += 2;
                 static const u32 set_new = interner().intern("__ftl_opnew"), set_delete = interner().intern("__ftl_opdel");
-                if (const Entry* e = in_runtime() || is(Tok::LParen) ? nullptr : lookup(is_new ? set_new : set_delete);
+                if (const Entry* e = lex_options.coff || in_runtime() || is(Tok::LParen) ? nullptr : lookup(is_new ? set_new : set_delete);
                     e && e->kind == EntryKind::Func)
                     return postfix(fn_ref(static_cast<Func*>(e->p), loc));
-                Func* f = rt(is_new ? "__ftl_operator_new" : "__ftl_operator_delete");
+                Func* f = rt(lex_options.coff ? (is_new ? "__ftl_win_op_new" : "__ftl_win_op_del")
+                                              : (is_new ? "__ftl_operator_new" : "__ftl_operator_delete"));
                 if (!is_new) f->is_noexcept = f->ty->nx = true;
                 return postfix(fn_ref(f, loc));
             }
@@ -1958,7 +2035,8 @@ Expr* Parser::finish_unary(Tok op, Expr* a, const UnarySyntax& syntax) {
                 if (Expr* u = user_operator("operator&", {a}, loc)) return u;
             if (const Expr* l = a->kind == ExprKind::Comma ? a->b : a;
                 cxx() && a->ty->is_class() && !is_rt_scalar(a->ty)
-                && l->kind == ExprKind::Var && l->var->prvalue && !in_runtime())
+                && l->kind == ExprKind::Var && l->var->prvalue && !in_runtime()
+                && (!target_os_windows || sfinae_))
                 fatal(loc, "cannot take the address of an rvalue");
             if (u8 ocv = cxx() && a->ty->kind != TypeKind::Func
                     && a->kind != ExprKind::FuncRef && a->is_lvalue()
@@ -2143,6 +2221,34 @@ Expr* Parser::finish_alloc_call(Vec<Expr*> args, const AllocCallSyntax& syntax) 
             if (u) return comma(cast(args[1], void_type), u);
         }
     }
+    if (Expr* p = args.size() == 2 ? rvalue(args[1]) : nullptr; p && p->ty->is_ptr()) {
+        p = cast(p, ptr(void_type));
+        return comma(cast(args[0], void_type), is_new ? p : cast(p, void_type));
+    }
+    if (lex_options.coff) {
+        Expr* win_align = nullptr;
+        Expr* win_side = nullptr;
+        for (usize i = 1; i < args.size(); ++i) {
+            Type* at = args[i]->ty;
+            if (!win_align && at->is_enum && at->size == 8) win_align = cast(rvalue(args[i]), ulong_type);
+            else win_side = comma(win_side, cast(args[i], void_type));
+        }
+        if (is_new) {
+            Expr* r = win_align
+                ? rt_call(arr_op ? "__ftl_win_op_new_arr_aligned" : "__ftl_win_op_new_aligned",
+                          {cast(rvalue(args[0]), ulong_type), win_align}, loc)
+                : rt_call(arr_op ? "__ftl_win_op_new_arr" : "__ftl_win_op_new",
+                          {cast(rvalue(args[0]), ulong_type)}, loc);
+            return comma(win_side, r);
+        } else {
+            Expr* r = win_align
+                ? rt_call(arr_op ? "__ftl_win_op_del_arr_aligned" : "__ftl_win_op_del_aligned",
+                          {cast(rvalue(args[0]), ptr(void_type)), win_align}, loc)
+                : rt_call(arr_op ? "__ftl_win_op_del_arr" : "__ftl_win_op_del",
+                          {cast(rvalue(args[0]), ptr(void_type))}, loc);
+            return comma(win_side, cast(r, void_type));
+        }
+    }
     if (is_new && !args[0]->ty->is_ptr() && args.size() > 1 && args.size() <= 3) {
         static const u32 sym_handled = interner().intern("__ftl_new_handled");
         Expr *align = nullptr, *side_nt = nullptr;
@@ -2163,10 +2269,6 @@ Expr* Parser::finish_alloc_call(Vec<Expr*> args, const AllocCallSyntax& syntax) 
     if (is_new && args.size() == 2 && args[1]->ty->is_enum && args[1]->ty->size == 8
         && !args[0]->ty->is_ptr())
         return rt_call("aligned_alloc", {cast(rvalue(args[1]), ulong_type), cast(rvalue(args[0]), ulong_type)}, loc);
-    if (Expr* p = args.size() == 2 ? rvalue(args[1]) : nullptr; p && p->ty->is_ptr()) {
-        p = cast(p, ptr(void_type));
-        return comma(cast(args[0], void_type), is_new ? p : cast(p, void_type));
-    }
     Expr* side = nullptr;
     for (usize i = 1; i < args.size(); ++i) side = comma(side, cast(args[i], void_type));
     if (is_new && args.size() == 2 && class_named(args[1]->ty, "nothrow_t")) {
@@ -2341,7 +2443,7 @@ Expr* Parser::postfix_full(Expr* e) {
             while (e->ty->is_class()
                    && (peek().kind == Tok::ColonColon
                        || (peek().kind == Tok::Lt && (ae = angle_end(pos_)) && toks_[ae].kind == Tok::ColonColon))) {
-                const Entry* qe = qns >= 0 ? lookup_in(u32(qns), name) : lookup(name);
+                const Entry* qe = lookup_q(qns, name);
                 qns = qual_none;
                 if (qe && qe->kind == EntryKind::Namespace && is(Tok::ColonColon)) {
                     qns = qe->value;
@@ -2805,6 +2907,39 @@ Expr* Parser::finish_member(Expr* e, u32 name, const MemberSyntax& syntax, Membe
         off -= via->offset;
     }
     if (!fd) {
+        if (target_os_windows && !syntax.call && (e->ty->size == 16 || e->ty->size == 32)
+            && (is_gnu_vector(e->ty) || is_cxx_gvec(e->ty)
+                || (e->ty->is_struct() && e->ty->sd && e->ty->sd->fields.size() == 1
+                    && interner().name(e->ty->sd->fields[0].name) == "__ftl_v"))) {
+            Type* elem = nullptr;
+            if (e->ty->size == 16) {
+                if (nm == "m128_f32") elem = float_type;
+                else if (nm == "m128d_f64") elem = double_type;
+                else if (nm == "m128_u64" || nm == "m128i_u64") elem = ullong_type;
+                else if (nm == "m128_i64" || nm == "m128i_i64") elem = llong_type;
+                else if (nm == "m128_u32" || nm == "m128i_u32") elem = uint_type;
+                else if (nm == "m128_i32" || nm == "m128i_i32") elem = int_type;
+                else if (nm == "m128_u16" || nm == "m128i_u16") elem = ushort_type;
+                else if (nm == "m128_i16" || nm == "m128i_i16") elem = short_type;
+                else if (nm == "m128_u8" || nm == "m128i_u8") elem = uchar_type;
+                else if (nm == "m128_i8" || nm == "m128i_i8") elem = schar_type;
+            } else if (e->ty->size == 32) {
+                if (nm == "m256_f32") elem = float_type;
+                else if (nm == "m256d_f64") elem = double_type;
+                else if (nm == "m256_u64" || nm == "m256i_u64") elem = ullong_type;
+                else if (nm == "m256_i64" || nm == "m256i_i64") elem = llong_type;
+                else if (nm == "m256_u32" || nm == "m256i_u32") elem = uint_type;
+                else if (nm == "m256_i32" || nm == "m256i_i32") elem = int_type;
+                else if (nm == "m256_u16" || nm == "m256i_u16") elem = ushort_type;
+                else if (nm == "m256_i16" || nm == "m256i_i16") elem = short_type;
+                else if (nm == "m256_u8" || nm == "m256i_u8") elem = uchar_type;
+                else if (nm == "m256_i8" || nm == "m256i_i8") elem = schar_type;
+            }
+            if (elem) {
+                Type* arr_ty = array(elem, i64(e->ty->size / elem->size));
+                return deref(cast(addr_of(materialize(e)), ptr(arr_ty)), loc);
+            }
+        }
         Override as_declared(contract_, nullptr);
         if (Expr* sm = static_member(e->ty, name, loc)) {
             check_member_access(e->ty, name, loc);
@@ -2999,12 +3134,28 @@ Expr* Parser::number_literal() {
         }
         bool u = t.suffix & SufUnsigned, l = t.suffix & SufLong;
         Type* ty;
+#if defined(FTL_ABI_WIN64)
+        bool ll = (t.suffix & SufLongLong) != 0;
+        if (!in_runtime() && l && !ll) {
+            if (!u && v <= 0x7fffffff) ty = c_long_type;
+            else if ((u || (t.suffix & SufRadix)) && v <= 0xffffffff) ty = c_ulong_type;
+            else if (!u && v <= 0x7fffffffffffffffULL) ty = llong_type;
+            else ty = ullong_type;
+        } else {
+            if (!l && !u && v <= 0x7fffffff) ty = int_type;
+            else if (!l && (u || (t.suffix & SufRadix)) && v <= 0xffffffff) ty = uint_type;
+            else if (!u && v <= 0x7fffffffffffffffULL) ty = long_type;
+            else ty = ulong_type;
+            if (ll) ty = ty == long_type ? llong_type : ullong_type;
+        }
+#else
         if (!l && !u && v <= 0x7fffffff) ty = int_type;
         else if (!l && (u || (t.suffix & SufRadix)) && v <= 0xffffffff)
             ty = uint_type;
         else if (!u && v <= 0x7fffffffffffffffULL) ty = long_type;
         else ty = ulong_type;
         if (t.suffix & SufLongLong) ty = ty == long_type ? llong_type : ullong_type;
+#endif
         if ((t.suffix & SufImag) && !cxx() && !(t.suffix & (SufChar16 | SufChar32)))
             return cplx_const(0, f64(v), false, loc);
         if ((t.suffix & SufBitInt) && !cxx() && t.spelling) {
@@ -3080,7 +3231,7 @@ Expr* Parser::number_literal() {
         if (imag) return cplx_const(0, e->fval, t.suffix & SufFloat, loc);
         return udl_suffix(e, loc);
     }
-    if (t.suffix & SufChar8) return udl_suffix(int_lit(t.ival & 255, cxx() ? char8_type : uchar_type, loc), loc);
+    if (t.suffix & SufChar8) return udl_suffix(int_lit(t.ival & 255, cxx() ? (diag_cxx_std() >= 2020 ? char8_type : char_type) : uchar_type, loc), loc);
     return udl_suffix(int_lit(t.ival, cxx() ? char_type : int_type, loc), loc);
 }
 
@@ -3374,8 +3525,15 @@ Expr* Parser::primary_cxx_method_call(u32 sym) {
 }
 
 void Parser::static_member_templates(Type* c, u32 name, Vec<TemplateDef*>& tds) {
-    for (TemplateDef* m : c->sd->member_templates)
-        if (m->name == name && !m->is_class && !m->is_ctor && m->is_static) tds.push_back(m);
+    Vec<Type*> todo{c};
+    for (usize i = 0; i < todo.size() && i < 256; ++i) {
+        Type* bc = todo[i];
+        if (!bc || !bc->is_struct() || !bc->sd) continue;
+        for (TemplateDef* m : bc->sd->member_templates)
+            if (m->name == name && !m->is_class && !m->is_ctor && m->is_static && !contains(tds, m)) tds.push_back(m);
+        for (const BaseSpec& b : bc->sd->bases)
+            if (b.ty && b.ty->is_struct()) todo.push_back(b.ty);
+    }
 }
 
 Expr* Parser::static_fn_ref(Vec<Func*>& cands, Vec<TemplateDef*>& tds, SrcLoc loc) {
@@ -3744,7 +3902,12 @@ Expr* Parser::string_literal(const Token& t, SrcLoc loc) {
         prog_.large_strings |= u.size() >= Program::large_string;
         Vec<i64> cps;
         for (const char *p = u.data(), *end = p + u.size(); p < end;) cps.push_back(decode_utf8(p, end));
-        if (t.suffix & SufChar16) {
+#if defined(FTL_ABI_WIN64)
+        bool utf16 = (t.suffix & SufChar16) || !(t.suffix & SufChar32);
+#else
+        bool utf16 = (t.suffix & SufChar16) != 0 || (lex_options.short_wchar && !(t.suffix & SufChar32));
+#endif
+        if (utf16) {
             Vec<i64> units;
             for (i64 cp : cps)
                 if (cp >= 0x10000)
@@ -3753,10 +3916,10 @@ Expr* Parser::string_literal(const Token& t, SrcLoc loc) {
                     units.push_back(cp);
             cps = std::move(units);
         }
-        int w = t.suffix & SufChar16 ? 2 : 4;
-        Type* elem = w == 2                     ? (cxx() ? char16_type : ushort_type)
-                     : t.suffix & SufChar32 ? (cxx() ? char32_type : uint_type)
-                                            : (cxx() ? wchar_type : c_wchar_type());
+        int w = utf16 ? 2 : 4;
+        Type* elem = (t.suffix & SufChar16) ? (cxx() ? char16_type : ushort_type)
+                     : (t.suffix & SufChar32) ? (cxx() ? char32_type : uint_type)
+                                              : (cxx() ? wchar_type : c_wchar_type());
         Var* g = new_global(
             "__ftl_wstr" + std::to_string(global_serial_++), array(elem, i64(cps.size()) + 1)
         );
@@ -3766,7 +3929,7 @@ Expr* Parser::string_literal(const Token& t, SrcLoc loc) {
         g->cv = Var::obj_const;
         return udl_suffix(var_ref(g, loc), loc, i64(cps.size()));
     }
-    Type* elem = !(t.suffix & SufStr8) ? char_type : cxx() ? char8_type : c_stdc_version > 201710 ? uchar_type : char_type;
+    Type* elem = !(t.suffix & SufStr8) ? char_type : cxx() ? (diag_cxx_std() >= 2020 ? char8_type : char_type) : c_stdc_version > 201710 ? uchar_type : char_type;
     usize n = lx_.strings[t.str].size();
     prog_.large_strings |= n >= Program::large_string;
     Expr* e = mk(ExprKind::Str, array(elem, i64(n) + 1), loc);
@@ -4266,13 +4429,11 @@ Expr* Parser::primary_full() {
                     own = own || f->body || f->def_loc.line || f == fn_, lib = lib || f->runtime;
             if (m == "isinf" && !cxx() && peek(1).kind == Tok::LParen && !in_runtime())
                 if (Expr* r = own_fp_class_builtin(m, loc)) return r;
-            if ((m == "isinf" || m == "isnan" || m == "isfinite" || m == "signbit") && peek(1).kind == Tok::LParen && me
-                && me->kind == EntryKind::Func && fn_ && !in_runtime())
-                for (const Func* f = static_cast<const Func*>(me->p); f; f = f->next_overload)
-                    if (f->body || f->def_loc.line || f == fn_) {
-                        if (Expr* r = own_fp_class_builtin(m, loc)) return r;
-                        break;
-                    }
+            if ((m == "isinf" || m == "isnan" || m == "isfinite" || m == "signbit") && peek(1).kind == Tok::LParen && fn_) {
+                bool use_own = !me || !me->rt;
+                if (use_own)
+                    if (Expr* r = own_fp_class_builtin(m, loc)) return r;
+            }
             if (!me && cxx() && peek(1).kind == Tok::LParen)
                 if (Expr* r = complex_builtin(m, loc)) return r;
             bool mm = global && (m == "fmin" || m == "fmax");
@@ -4432,6 +4593,32 @@ Expr* Parser::primary_full() {
         if (temps_.size() > tmark) temps_.resize(tmark);
         return typeid_object(t, loc);
     }
+#if defined(FTL_ABI_WIN64)
+    if (!e && peek(1).kind == Tok::LParen && cxx() && name == "__uuidof") {
+        next();
+        next();
+        usize open = pos_;
+        Type* t = nullptr;
+        if (is_type_start(0)) {
+            t = type_name();
+            if (!accept(Tok::RParen)) {
+                pos_ = open;
+                t = nullptr;
+            }
+        }
+        if (!t) {
+            usize tmark = temps_.size();
+            Override sv_nn(not_noexcept_, not_noexcept_);
+            Override sv_op(no_odr_use_fn_, fn_);
+            Override sv_cap(no_capture_fn_, fn_);
+            Expr* x = expression();
+            t = x->ty;
+            if (temps_.size() > tmark) temps_.resize(tmark);
+            expect(Tok::RParen);
+        }
+        return uuidof_object(t, loc);
+    }
+#endif
     if (!e && (name == "alignof" || name == "__alignof__" || name == "__alignof" || (!cxx() && name == "_Alignof"))) {
         bool std_cxx = cxx() && name == "alignof";
         next();
@@ -5024,7 +5211,7 @@ Expr* Parser::primary_full() {
     next();
     if ((name == "__func__" || name == "__FUNCTION__") && fn_) return str_literal(func_name(), loc);
     if ((name == "__null" || name == "NULL") && cxx()) return int_lit(0, long_type, loc);
-    if (name == "__PRETTY_FUNCTION__") {
+    if (name == "__PRETTY_FUNCTION__" || name == "__FUNCSIG__") {
         if (!fn_ || func_name().empty()) return str_literal("top level", loc);
         return str_literal(cxx() ? pretty_name(fn_) : func_name(), loc);
     }
@@ -5494,6 +5681,7 @@ Expr* Parser::finish_alignof(Expr* x, Type* t, SrcLoc loc) {
         if (auto it = prog_.fn_align.find(x->fn); it != prog_.fn_align.end()) a = max(a, it->second);
         return int_lit(a, ulong_type, loc);
     }
+    if (t->is_struct() && t->sd && t->sd->lazy) complete_lazy(t);
     u32 al = t->align;
     if (x && x->kind == ExprKind::Var) al = max<u32>(al, x->var->align);
     if (x && x->kind == ExprKind::Member && x->a->ty->is_struct()) {
@@ -5503,7 +5691,11 @@ Expr* Parser::finish_alignof(Expr* x, Type* t, SrcLoc loc) {
                 if (f.packed_align) return int_lit(f.packed_align, ulong_type, loc);
                 else al = max(al, f.align);
     }
-    while (t->kind == TypeKind::Array) t = t->base, al = max(al, t->align);
+    while (t->kind == TypeKind::Array) {
+        t = t->base;
+        if (t->is_struct() && t->sd && t->sd->lazy) complete_lazy(t);
+        al = max(al, t->align);
+    }
     return int_lit(al, ulong_type, loc);
 }
 

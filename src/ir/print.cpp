@@ -50,7 +50,7 @@ void print(const Function& f, FILE* out) {
             std::fprintf(out, "%s", op_name(i->op));
             if (i->op == Op::Load || i->op == Op::Store) std::fprintf(out, ".%s%s", i->mem_signed && i->op == Op::Load ? "s" : "", ty_name(i->mem));
             if (i->tbaa) std::fprintf(out, "!t%d", i->tbaa);
-            if (i->op == Op::Call) std::fprintf(out, " @%s", i->callee->name.c_str());
+            if (i->op == Op::Call || i->op == Op::FuncAddr) std::fprintf(out, " @%s", i->callee->name.c_str());
             if (i->op == Op::Arg || i->op == Op::Alloca || i->op == Op::GlobalAddr || i->op == Op::StrAddr
                 || i->op == Op::MemCopy || i->op == Op::VConst || i->op == Op::FRound)
                 std::fprintf(out, " #%lld", static_cast<long long>(i->imm));

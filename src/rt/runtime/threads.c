@@ -11,6 +11,31 @@ void __ftl_ssp_init(void) {
 long __ftl_futex_wait(volatile void* a, int v);
 long __ftl_futex_wait_ns(volatile void* a, int v, long ns);
 void __ftl_futex_wake(volatile void* a, int n);
+#if defined(_WIN64)
+int _Mtx_lock(void*);
+int _Mtx_trylock(void*);
+int _Mtx_unlock(void*);
+int _Cnd_wait(void*, void*);
+int _Cnd_signal(void*);
+int _Cnd_broadcast(void*);
+int _Cnd_timedwait_for_unchecked(void*, void*, unsigned int);
+void _Cnd_do_broadcast_at_thread_exit(void);
+unsigned int _Thrd_id(void);
+void _Thrd_yield(void);
+void _Thrd_sleep_for(unsigned int);
+unsigned int _Thrd_hardware_concurrency(void);
+unsigned long _beginthreadex(void*, unsigned int, unsigned int (*)(void*), void*, unsigned int, unsigned int*);
+void _Smtx_lock_exclusive(void**);
+void _Smtx_lock_shared(void**);
+int _Smtx_try_lock_exclusive(void**);
+int _Smtx_try_lock_shared(void**);
+void _Smtx_unlock_exclusive(void**);
+void _Smtx_unlock_shared(void**);
+int __k32_CloseHandle(void*);
+unsigned __k32_WaitForSingleObject(void*, unsigned);
+int __k32_InitOnceBeginInitialize(void**, unsigned, int*, void**);
+int __k32_InitOnceComplete(void**, unsigned, void*);
+#endif
 long __ftl_now_ns(void) {
   long ts[2];
 #if defined(__APPLE__)

@@ -991,7 +991,13 @@ Expr* Parser::steal_owning(Expr* x, SrcLoc loc) {
     for (u32 off = 0; off < ty->size; off += 8) {
         Expr* src = member(deref(var_ref(px, loc), loc), off, long_type);
         seq = comma(seq, assign(member(var_ref(t, loc), off, long_type), src));
-        seq = comma(seq, assign(member(deref(var_ref(px, loc), loc), off, long_type), int_lit(0, long_type, loc)));
+        seq = comma(seq, assign(member(deref(var_ref(px, loc), loc), off, long_type),
+#if defined(FTL_ABI_WIN64)
+                                int_lit(ty->is_string() && off == 24 ? 15 : 0, long_type, loc)
+#else
+                                int_lit(0, long_type, loc)
+#endif
+                                ));
     }
     temp_dtor(t);
     Expr* r = comma(seq, var_ref(t, loc));
@@ -1048,7 +1054,7 @@ bool Parser::vec_shape(Type* t, Type*& elem, i64& n) {
         n = t->count;
         return true;
     }
-    if (!is_cxx_gvec(t)) return false;
+    if (!is_cxx_gvec(t) && !is_vector_like(t)) return false;
     complete_lazy(t);
     if (t->sd->fields.empty() || t->sd->fields[0].ty->kind != TypeKind::Array) return false;
     elem = t->sd->fields[0].ty->base;
@@ -1868,7 +1874,13 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
                 fatal(loc, "'operator==' used as a rewritten candidate returns '{}', not 'bool'", Types::display(x->ty));
             return x;
         };
-        if (op == ExprKind::Ne) d = rewritten_eq(user_operator("operator==", {l, r}, loc));
+        bool allow_rewrite = diag_cxx_std() >= 2020 || in_runtime()
+            || (l->ty->is_struct() && l->ty->sd && !l->ty->sd->user_class)
+            || (r->ty->is_struct() && r->ty->sd && !r->ty->sd->user_class);
+        if (op == ExprKind::Ne && allow_rewrite) {
+            Override eqr(eq_rewrite_, true);
+            d = rewritten_eq(user_operator("operator==", {l, r}, loc));
+        }
         else if ((op == ExprKind::Gt || op == ExprKind::Le) && cls && lib) d = user_operator("operator<", {r, l}, loc);
         else if (op == ExprKind::Ge && cls && lib) d = user_operator("operator<", {l, r}, loc);
         if (op == ExprKind::Ne && d && d->kind == ExprKind::Call && d->fn && has_matching_ne(d->fn, l, r, loc))
@@ -1877,7 +1889,8 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
             if (op == ExprKind::Gt) return cast(d, cmp_type());
             return bin(ExprKind::Eq, cmp_type(), condition(d), int_lit(0, int_type));
         }
-        if (op == ExprKind::Eq || op == ExprKind::Ne) {
+        if ((op == ExprKind::Eq || op == ExprKind::Ne) && allow_rewrite) {
+            Override eqr(eq_rewrite_, true);
             if (Expr* rv = rewritten_eq(user_operator("operator==", {r, l}, loc));
                 rv && !(rv->kind == ExprKind::Call && rv->fn && has_matching_ne(rv->fn, r, l, loc)))
                 return op == ExprKind::Eq ? rv
@@ -2227,10 +2240,13 @@ Type* Parser::qualified_type(Type* base, bool atomic) {
 }
 
 Type* Parser::c_atomic_type(Type* base) {
-    bool atomic_struct = base->is_struct() && base->size <= 16 && std::has_single_bit(base->size);
     if (!base->is_scalar() && !base->is_struct()) return base;
     base = qualified_type(base, true);
-    if (atomic_struct) base->align = max(base->align, base->size);
+    if (base->is_struct() && base->size > 0 && base->size <= 16) {
+        u32 p2 = u32(std::bit_ceil(u64(base->size)));
+        base->size = p2;
+        base->align = max(base->align, p2);
+    }
     return base;
 }
 
@@ -2612,7 +2628,8 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
                        Type* p = f->ty->params[f->hidden];
                        bool c = ((p->pcv | unref(p)->cv) & Type::cv_const) != 0;
                        return p->kind == TypeKind::Ref && !p->copy_in && unref(p)->is_struct() && unref(p)->sd == l->ty->sd
-                           && (c == p->rref || (p->rref && !has_implicit_move_ctor(l->ty->sd)));
+                           && (c == p->rref || (p->rref && !has_implicit_move_ctor(l->ty->sd))
+                               || l->ty->sd->sm.deleted_vol_copy_assign);
                    });
             if (!cands.empty() && (!(same_class && !own_copy) || closer || obj_const(l) || vol || tmpl)) {
                 Vec<Expr*> args{l, r};

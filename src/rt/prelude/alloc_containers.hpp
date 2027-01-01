@@ -1309,6 +1309,30 @@ template <class C, class Tr = char_traits<C>, class A = allocator<C>> class __ft
   using __AT = allocator_traits<A>;
   using __sv = basic_string_view<C, Tr>;
   static constexpr unsigned long __lc = 16 / sizeof(C) - 1;
+#ifdef _WIN64
+  // Exact MSVC Release x64 std::basic_string 32-byte SSO layout:
+  // [0..15] union { C __local[16/sizeof(C)]; C* __p; }, [16..23] __n, [24..31] __cap (15=SSO, >=16=heap)
+  __ftl_no_unique_address A __a;
+  union {
+    C __local[16 / sizeof(C)];
+    C* __p;
+  };
+  unsigned long __n = 0;
+  unsigned long __cap = __lc;
+  bool __is_heap() const noexcept { return __cap > __lc; }
+  C* __create(unsigned long& cap, unsigned long old) {
+    if (cap > max_size()) throw length_error("basic_string::_M_create");
+    if (cap > old && cap < 2 * old) cap = 2 * old;
+    cap |= __lc;
+    return __AT::__alloc(__a, cap + 1);
+  }
+  void __dispose() {
+    if (__is_heap()) {
+      __AT::__dealloc(__a, __p, __cap + 1);
+      __cap = __lc;
+    }
+  }
+#else
   C* __p = nullptr;
   unsigned long __n = 0;
   __ftl_no_unique_address A __a;
@@ -1316,6 +1340,7 @@ template <class C, class Tr = char_traits<C>, class A = allocator<C>> class __ft
     C __local[16 / sizeof(C)];
     unsigned long __cap;
   };
+  bool __is_heap() const noexcept { return __p != nullptr; }
   C* __create(unsigned long& cap, unsigned long old) {
     if (cap > max_size()) throw length_error("basic_string::_M_create");
     if (cap > old && cap < 2 * old) cap = 2 * old;
@@ -1325,6 +1350,7 @@ template <class C, class Tr = char_traits<C>, class A = allocator<C>> class __ft
     if (__p) __AT::__dealloc(__a, __p, __cap + 1);
     __p = nullptr;
   }
+#endif
   void __set_len(unsigned long n) {
     __n = n;
     data()[n] = C();
@@ -1376,6 +1402,22 @@ template <class C, class Tr = char_traits<C>, class A = allocator<C>> class __ft
     if (pos > __n) __ftl_sv_range(fmt, pos, __n);
   }
   void __take(__ftl_astring& o) {
+#ifdef _WIN64
+    if (o.__is_heap()) {
+      __p = o.__p;
+      __cap = o.__cap;
+      __n = o.__n;
+      o.__cap = __lc;
+      o.__n = 0;
+      o.__local[0] = C();
+    } else {
+      __builtin_memcpy(__local, o.__local, sizeof __local);
+      __n = o.__n;
+      __cap = __lc;
+      o.__n = 0;
+      o.__local[0] = C();
+    }
+#else
     if (o.__p) {
       __p = o.__p;
       __cap = o.__cap;
@@ -1386,6 +1428,7 @@ template <class C, class Tr = char_traits<C>, class A = allocator<C>> class __ft
       __n = o.__n;
     }
     o.__set_len(0);
+#endif
   }
 public:
   using traits_type = Tr;
@@ -1458,7 +1501,7 @@ public:
     if (__a == o.__a) __take(o);
     else {
       __init(o.data(), o.__n);
-      if (!o.__p) o.__set_len(0);
+      if (!o.__is_heap()) o.__set_len(0);
     }
   }
   ~__ftl_astring() { __dispose(); }
@@ -1480,7 +1523,7 @@ public:
       __dispose();
       __a = static_cast<A&&>(o.__a);
       __take(o);
-    } else if (o.__p && __a == o.__a) {
+    } else if (o.__is_heap() && __a == o.__a) {
       __dispose();
       __take(o);
     } else {
@@ -1517,12 +1560,12 @@ public:
   }
   A get_allocator() const noexcept { return __a; }
   operator __sv() const noexcept { return __sv(data(), __n); }
-  C* data() noexcept { return __p ? __p : __local; }
-  const C* data() const noexcept { return __p ? __p : __local; }
+  C* data() noexcept { return __is_heap() ? __p : __local; }
+  const C* data() const noexcept { return __is_heap() ? __p : __local; }
   const C* c_str() const noexcept { return data(); }
   unsigned long size() const noexcept { return __n; }
   unsigned long length() const noexcept { return __n; }
-  unsigned long capacity() const noexcept { return __p ? __cap : __lc; }
+  unsigned long capacity() const noexcept { return __is_heap() ? __cap : __lc; }
   unsigned long max_size() const noexcept {
     unsigned long m = __AT::max_size(__a), d = 0x7fffffffffffffffUL / sizeof(C);
     return (m < d ? m : d) - 1;
@@ -1564,11 +1607,15 @@ public:
     __cap = n;
   }
   void shrink_to_fit() {
-    if (!__p || __n == __cap) return;
+    if (!__is_heap() || __n == __cap) return;
     C* old = __p;
     unsigned long cap = __cap;
     if (__n <= __lc) {
+#ifdef _WIN64
+      __cap = __lc;
+#else
       __p = nullptr;
+#endif
       __builtin_memcpy(__local, old, (__n + 1) * sizeof(C));
     } else {
       __p = __AT::__alloc(__a, __n + 1);
@@ -1747,12 +1794,21 @@ public:
     return n;
   }
   void swap(__ftl_astring& o) noexcept {
+#ifdef _WIN64
+    char t[sizeof __local];
+    __builtin_memcpy(t, (void*)__local, sizeof t);
+    __builtin_memcpy((void*)__local, (void*)o.__local, sizeof t);
+    __builtin_memcpy((void*)o.__local, t, sizeof t);
+    unsigned long n = __n; __n = o.__n; o.__n = n;
+    unsigned long c = __cap; __cap = o.__cap; o.__cap = c;
+#else
     C* p = __p; __p = o.__p; o.__p = p;
     unsigned long n = __n; __n = o.__n; o.__n = n;
     char t[sizeof __local];
     __builtin_memcpy(t, (void*)__local, sizeof t);
     __builtin_memcpy((void*)__local, (void*)o.__local, sizeof t);
     __builtin_memcpy((void*)o.__local, t, sizeof t);
+#endif
     __ftl_aswap(__a, o.__a);
   }
   friend void swap(__ftl_astring& a, __ftl_astring& b) noexcept { a.swap(b); }
@@ -1833,7 +1889,7 @@ public:
   template <class Ch> requires is_same_v<Ch, C> friend __ftl_astring operator+(Ch c, __ftl_astring&& b) { return static_cast<__ftl_astring&&>(b.insert(static_cast<unsigned long>(0), 1, c)); }
   friend ostream& operator<<(ostream& o, const __ftl_astring& s) { return o << __sv(s); }
   friend unsigned long __ftl_hash(const __ftl_astring& s) requires is_same_v<Tr, char_traits<C>> {
-#ifndef __FTL_STRICT_STD
+#if !defined(__FTL_STRICT_STD) && !defined(_WIN64)
     if constexpr (is_same_v<C, char>) return __ftl_hash_str(s.data(), static_cast<long>(s.size()));
 #endif
     return __ftl_hash_bytes(reinterpret_cast<const char*>(s.data()), static_cast<long>(s.size() * sizeof(C)));

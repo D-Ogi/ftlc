@@ -511,6 +511,7 @@ static bool copy_joins_into_deciding_preds(Function& f, const Vec<Block*>& joins
             const u64 part = f.profiled ? edge_count(f, p, j) : 0, whole = j->count;
             for (Block* r : region) {
                 Block* to = f.new_block();
+                to->scope = r->scope;
                 if (f.profiled) move_count(r, to, part, whole);
                 copies.push_back(to);
                 for (const Inst* i : r->insts) {

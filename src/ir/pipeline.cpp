@@ -1014,7 +1014,7 @@ static Vec<i32> identical_functions(const Module& m) {
 }
 
 bool module_key(Module& m, Hash128& key) {
-    if ((m.asm_fixes && !m.asm_fixes->empty()) || musttail_marked || m.profiled) return false;
+    if (m.coff || (m.asm_fixes && !m.asm_fixes->empty()) || musttail_marked || m.profiled) return false;
     UnorderedMap<const Function*, u32> at;
     for (const Function* f : m.funcs) at.emplace(f, u32(at.size()));
     Atomic<bool> closed{true};
@@ -1118,7 +1118,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
             for (Function* g : m.funcs) g->grows = false;
             break;
         }
-    fold_unwritten_globals(m);
+    if (!m.coff) fold_unwritten_globals(m);
     if (level == 0) {
         Vec<u8> folded(m.funcs.size(), 0);
         CallScan scan{Vec<Vec<Function*>>(m.funcs.size()), Vec<u8>(m.funcs.size(), 0)};
@@ -1143,7 +1143,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
             if (lower & scan_mem_calls) lower_mem_builtins(f);
             if (lower & scan_bit_calls) lower_bit_builtins(m, f);
         });
-        if (coroutines || contains(folded, u8{1})) {
+        if (!m.coff && (coroutines || contains(folded, u8{1}))) {
             Vec<Function*> before = m.funcs;
             drop_uncalled_functions(m, scan.callees);
             usize kept = 0;
@@ -1259,13 +1259,17 @@ void optimize(Module& m, int level, FunctionSink* sink) {
     bool new_noreturn = infer_noreturn(m);
     if (level >= 2 && inline_calls(m)) {
         mark_allocators();
-        fold_unwritten_globals(m);
+        if (!m.coff) fold_unwritten_globals(m);
     }
-    if (level >= 2) propagate_constant_arguments(m);
-    pass_in_registers(m);
-    if constexpr (target_has_two_word_return) return_in_registers(m);
-    else
+    if (!m.coff) {
+        if (level >= 2) propagate_constant_arguments(m);
+        pass_in_registers(m);
+        if constexpr (target_has_two_word_return) return_in_registers(m);
+        else
+            for (Function* f : m.funcs) f->reg_ret = false;
+    } else {
         for (Function* f : m.funcs) f->reg_ret = false;
+    }
     if (level >= 2) compute_no_capture(m);
     for (Function* f : m.funcs) f->calls.clear();
     for (Function*& s : sincos)
@@ -1279,7 +1283,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
             }
     if (sink) sink->begin(m);
     memo_lookup(m, sink, level);
-    Vec<i32> rep_of = sink && sink->copies && !Facts::on ? identical_functions(m) : Vec<i32>(m.funcs.size(), -1);
+    Vec<i32> rep_of = sink && sink->copies && !m.coff && !Facts::on ? identical_functions(m) : Vec<i32>(m.funcs.size(), -1);
     bool verify = verify_memos();
     auto phase = [&](Function& f) {
         optimize_function(m, f, level, sincos, memset_fn, memmove_fn, new_noreturn);

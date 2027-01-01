@@ -314,8 +314,10 @@ struct Options {
     bool level_default = false;
     bool level_given = false;
     bool deps_only = false;
+    bool no_stdincxx = false;
     Lang lang = Lang::ByExtension;
     bool cxx26 = false;
+    i64 cxx_std = 0;
     Ftl::FixMode fix = Ftl::FixMode::Off;
     enum class Tri : i8 { Default, Off, On };
     Tri contracts_on = Tri::Default;
@@ -327,6 +329,12 @@ struct Options {
     bool c_before_c23 = false;
     bool gnu89_inline = false;
     bool compile_only = false;
+    bool coff = false;
+    bool short_wchar = false;
+    u32 new_align = 16;
+    u8 elf_osabi = 0;
+    bool elf_use_ctors = false;
+    bool elf_vis_hidden = false;
     bool syntax_only = false;
     u8 test_crash = 0;
     bool preprocess = false;
@@ -993,7 +1001,24 @@ Options parse_args(int argc, char** argv) {
             o.opt_level = a.find_first_not_of('0', 2) == String::npos ? 0 : 3, level_given = true;
         else if (a == "-o" && i + 1 < argc) o.output = argv[++i], o.output_set = true;
         else if (a.starts_with("-o") && a.size() > 2) o.output = a.substr(2), o.output_set = true;
-        else if (a == "-c") o.compile_only = true;
+        else if (a == "-c") {
+            o.compile_only = true;
+#if defined(FTL_ABI_WIN64)
+            o.coff = true;
+#endif
+        } else if (a == "--coff") o.compile_only = true, o.coff = true;
+        else if (a == "--elf-obj") o.compile_only = true, o.coff = true;
+        else if (a == "-fshort-wchar") o.short_wchar = true;
+        else if (a == "-fno-short-wchar") o.short_wchar = false;
+        else if (a == "-fno-use-init-array") o.elf_use_ctors = true;
+        else if (a == "-fuse-init-array") o.elf_use_ctors = false;
+        else if (a == "-fvisibility=hidden") o.elf_vis_hidden = true;
+        else if (a == "-fvisibility=default") o.elf_vis_hidden = false;
+        else if (a.starts_with("--elf-osabi=")) o.elf_osabi = u8(std::strtoul(a.c_str() + 12, nullptr, 0));
+        else if (a.starts_with("-fnew-alignment=")) {
+            u32 na = u32(std::strtoul(a.c_str() + 16, nullptr, 10));
+            if (na >= 8 && (na & (na - 1)) == 0) o.new_align = na;
+        } else if (a.starts_with("-stdlib=") || a.starts_with("-mtune=") || a.starts_with("-mcpu=")) continue;
         else if (a == "-E") o.preprocess = true;
         else if (a == "-P") o.linemarkers = false;
         else if (a == "-dM") o.dump_macros = true;
@@ -1077,7 +1102,8 @@ Options parse_args(int argc, char** argv) {
         }
         else if (!Ftl::target_os_unix && wasm_feature_option(a)) continue;
         else if ((a == "-Xlinker" || a == "-Xassembler") && i + 1 < argc) ++i;
-        else if (a == "-nostdinc" || a == "-nostdinc++" || a == "-save-temps") continue;
+        else if (a == "-nostdinc++") o.no_stdincxx = true;
+        else if (a == "-nostdinc" || a == "-save-temps") continue;
         else if ((a.starts_with("-l") || a.starts_with("-L")) && (a.size() > 2 || i + 1 < argc)) {
             String v = a.size() > 2 ? a.substr(2) : String(argv[++i]);
             if (a[1] == 'L') o.lib_dirs.push_back(std::move(v));
@@ -1436,6 +1462,8 @@ Options parse_args(int argc, char** argv) {
     if (cxx_year) {
         if (Ftl::sanitize.checks) Ftl::sanitize.cxx20_shift = cxx_year >= 2020;
         Ftl::diag_set_cxx_std(cxx_year), o.cxx26 = cxx_year >= 2026;
+        o.cxx_std = cxx_year >= 2026 ? 202400 : cxx_year >= 2023 ? 202302 : cxx_year >= 2020 ? 202002
+                  : cxx_year >= 2017 ? 201703 : cxx_year >= 2014 ? 201402 : cxx_year >= 2011 ? 201103 : 199711;
     }
     if (o.contracts_on == Options::Tri::Off || (o.contracts_on == Options::Tri::Default && !o.cxx26)) o.contracts = 0;
     for (usize k = 0; k < o.inputs.size(); ++k)
@@ -1471,6 +1499,17 @@ Options parse_args(int argc, char** argv) {
                                 + (o.pie ? std::format("#define __pie__ {0}\n#define __PIE__ {0}\n", int(o.pie)) : ""));
     if (o.link.unsigned_char != !Ftl::arch_info.char_signed)
         o.predefs = (o.link.unsigned_char ? "#define __CHAR_UNSIGNED__ 1\n" : "#undef __CHAR_UNSIGNED__\n") + o.predefs;
+    if (o.short_wchar)
+        o.predefs = "#undef __WCHAR_MAX__\n#define __WCHAR_MAX__ 65535\n"
+                    "#undef __WCHAR_MIN__\n#define __WCHAR_MIN__ 0\n"
+                    "#undef __WCHAR_TYPE__\n#define __WCHAR_TYPE__ unsigned short\n"
+                    "#define __WCHAR_UNSIGNED__ 1\n"
+                    "#undef __SIZEOF_WCHAR_T__\n#define __SIZEOF_WCHAR_T__ 2\n"
+                    "#define __WCHAR_WIDTH__ 16\n"
+                    "#define _NATIVE_WCHAR_T_DEFINED 1\n#define _WCHAR_T_DEFINED 1\n" + o.predefs;
+    if (o.new_align != 16)
+        o.predefs = "#undef __STDCPP_DEFAULT_NEW_ALIGNMENT__\n#define __STDCPP_DEFAULT_NEW_ALIGNMENT__ "
+                    + std::to_string(o.new_align) + "UL\n" + o.predefs;
     return o;
 }
 
@@ -1814,7 +1853,7 @@ void add_implied_algorithm_header(StringView src, Vec<StringView>& headers) {
     return named('w', words) || named('L', std::span(literals, src.contains("##") ? 6 : 5));
 }
 
-PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) {
+PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx, bool no_stdincxx = false) {
     PreludeSelection sel;
     sel.scan = scanned ? std::move(*scanned) : scan_text(src);
     UnorderedSet<StringView> seen;
@@ -1826,8 +1865,9 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
         usize b = src.find_first_of(">\"\n", a + 1);
         if (b == StringView::npos) break;
         StringView h = src.substr(a + 1, b - a - 1);
-        if (h == "bits/stdc++.h") sel.all = true;
+        if (!no_stdincxx && h == "bits/stdc++.h") sel.all = true;
         if (seen.insert(h).second) sel.headers.push_back(h);
+        if (no_stdincxx) continue;
         bool tg = h == "tgmath.h" || h == "ctgmath";
         if ((tg || h == "complex.h" || h == "ccomplex") && seen.insert("complex").second) sel.headers.push_back("complex");
         if (tg && seen.insert("cmath").second) sel.headers.push_back("cmath");
@@ -1873,7 +1913,7 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
                 if (h && seen.insert(h).second) sel.headers.push_back(h);
         if (p->collects[0] && seen.insert("span").second) sel.headers.push_back("span");
     }
-    if (!cxx) return sel;
+    if (!cxx || no_stdincxx) return sel;
     if (Ftl::lex_options.contracts && (names_contracts(src) || dunder_import) && seen.insert("contracts").second) sel.headers.push_back("contracts");
     if (!sel.all) add_implied_algorithm_header(src, sel.headers);
     if (!sel.all && !seen.contains("unordered_map") && !seen.contains("unordered_set") && seen.contains("functional")
@@ -1939,7 +1979,11 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
         if (!call && w.starts_with("allocate") && j < src.size() && src[j] == '(')
             call = true, alloc |= src.find("value_type") != StringView::npos || src.find("allocator<") != StringView::npos;
     }
+#if defined(FTL_ABI_WIN64)
+    if (!sel.all) sel.headers.push_back("@alloc");
+#else
     if (alloc || src.find("pmr::") != StringView::npos) sel.headers.push_back("@alloc");
+#endif
     bool streams = sel.all;
     //@names-reported
     for (StringView h : {"iostream", "sstream", "fstream", "iomanip", "ostream", "istream", "ios", "streambuf", "locale", "iterator",
@@ -1955,9 +1999,10 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
     return sel;
 }
 
-void lex_prelude(const PreludeSelection& sel, bool cxx, Ftl::LexResult& lx) {
+void lex_prelude(const PreludeSelection& sel, bool cxx, Ftl::LexResult& lx, bool no_stdincxx = false) {
     for (auto [names, text] : Ftl::prelude_sections())
-        if ((cxx || names.starts_with("-c")) && Ftl::prelude_section_wanted(names, sel.headers, cxx && sel.all))
+        if ((!no_stdincxx ? (cxx || names.starts_with("-c")) : names.starts_with("-c"))
+            && Ftl::prelude_section_wanted(names, sel.headers, cxx && sel.all && !no_stdincxx))
             Ftl::lex(text, lx);
 }
 
@@ -1992,6 +2037,7 @@ struct Unit {
     bool cxx = true;
     bool strict_std = false;
     bool cxx26 = false;
+    i64 cxx_std = 0;
     bool no_warnings = false;
     LinkFlags link;
     bool summarized = false;
@@ -2212,7 +2258,7 @@ Unit unit_from_source(const Options& opt, const char* path, const Vec<String>* d
     u.c_stdc_version = opt.c_stdc_version, u.c_before_c23 = opt.c_before_c23, u.gnu89_inline = opt.gnu89_inline;
     u.x87_long_double = i8(opt.x87_long_double), u.zmm = opt.zmm, u.macro_prefix_map = opt.macro_prefix_map;
     u.strict_std = opt.strict_std;
-    u.cxx26 = opt.cxx26, u.contracts = u.cxx ? opt.contracts : 0;
+    u.cxx26 = opt.cxx26, u.cxx_std = opt.cxx_std, u.contracts = u.cxx ? opt.contracts : 0;
     u.opt_level = opt.opt_level;
     u.isa = opt.isa;
     u.link = opt.link;
@@ -2236,6 +2282,7 @@ String serialize_unit(const Unit& u) {
     put_field(out, "strict", u.strict_std ? "1" : "0");
     if (u.no_warnings) put_field(out, "nowarn", "1");
     if (u.cxx26) put_field(out, "cxx26", "1");
+    if (u.cxx_std) put_field(out, "cxxstd", std::to_string(u.cxx_std));
     if (u.contracts) put_field(out, "contracts", std::to_string(u.contracts));
     for (const LinkFlagField& f : link_flag_fields)
         if (u.link.*f.flag != LinkFlags{}.*f.flag) put_field(out, f.key, u.link.*f.flag != f.inverted ? "1" : "0");
@@ -2276,6 +2323,7 @@ bool deserialize_unit(StringView in, Unit& u) {
         else if (key == "strict") u.strict_std = v == "1";
         else if (key == "nowarn") u.no_warnings = v == "1";
         else if (key == "cxx26") u.cxx26 = v == "1";
+        else if (key == "cxxstd") u.cxx_std = std::strtoll(v.c_str(), nullptr, 10);
         else if (key == "contracts") u.contracts = u8(std::atoi(v.c_str()));
         else if (auto f = std::ranges::find(link_flag_fields, key, &LinkFlagField::key); f != std::end(link_flag_fields))
             u.link.*f->flag = (v == "1") != f->inverted;
@@ -2561,6 +2609,7 @@ bool pull_units(const Vec<Unit>& units, IncludePlan& plan, Vec<u8>& main_lines) 
     Vec<Ftl::ProgramFiles::UnitFiles> us;
     Vec<Pair<StringView, StringView>> roots;
     Vec<u32> unit_search;
+    UnorderedMap<String, String> resolved_forced_cache;
     for (usize k = 0; k < units.size(); ++k) {
         const Unit& u = units[k];
         own[k] = u.predefs;
@@ -2570,8 +2619,19 @@ bool pull_units(const Vec<Unit>& units, IncludePlan& plan, Vec<u8>& main_lines) 
         unit_search.push_back(u32(s));
         if (s == plan.searches.size()) plan.searches.push_back(std::move(search)), plan.search_cxx.push_back(u.cxx);
         String forced = take_forced_includes(own[k]);
-        IncludeFiles inc{u.include_dirs, u.quote_count};
-        resolve_forced(forced, inc, u.cxx);
+        if (!forced.empty()) {
+            String fkey = std::to_string(s) + "\n" + forced;
+            auto [fit, fresh] = resolved_forced_cache.try_emplace(fkey);
+            if (fresh) {
+                plan.files->dirs = plan.searches[s].first;
+                plan.files->quote_dirs = plan.searches[s].second;
+                plan.files->base_dirs_loaded = false;
+                resolve_forced(forced, *plan.files, u.cxx);
+                fit->second = forced;
+            } else {
+                forced = fit->second;
+            }
+        }
         own[k] += forced;
         String target = isa_predefs(pragma_target_isa(u.src, u.isa, u.scan.pragmas));
         auto t = std::ranges::find(targets, target);
@@ -3174,6 +3234,11 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             opt.isa |= pragma_program_isa(u.src, u.isa, u.scan.pragmas);
             if (u.strict_std) Ftl::lex_options.strict_std = true, opt.strict_std = true;
             if (u.cxx26) Ftl::lex_options.cxx26 = true;
+            if (u.cxx_std) Ftl::lex_options.cxx_std = u.cxx_std;
+            Ftl::lex_options.coff = opt.coff;
+            Ftl::lex_options.short_wchar = opt.short_wchar;
+            Ftl::lex_options.no_stdincxx = opt.no_stdincxx;
+            Ftl::lex_options.new_align = opt.new_align;
             Ftl::lex_options.contracts = max(Ftl::lex_options.contracts, u.contracts);
             for (const LinkFlagField& f : link_flag_fields)
                 if (u.link.*f.flag != LinkFlags{}.*f.flag) opt.link.*f.flag = u.link.*f.flag;
@@ -3224,7 +3289,9 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         if (units) src.reserve(head.size() + (*units)[0].src.size() + 16384), src += head, src += (*units)[0].src;
         else src = read_source(opt.input, head);
         StringView body = StringView(src).substr(head.size());
-        Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.contracts = opt.contracts;
+        Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.cxx_std = opt.cxx_std, Ftl::lex_options.coff = opt.coff,
+            Ftl::lex_options.short_wchar = opt.short_wchar, Ftl::lex_options.no_stdincxx = opt.no_stdincxx,
+            Ftl::lex_options.new_align = opt.new_align, Ftl::lex_options.contracts = opt.contracts;
         if (warn_requested(Warn::Include)) main_text = body, hygiene = true;
         code_flags(opt);
         TextScan own = scan_text(body);
@@ -3274,13 +3341,13 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (!Ftl::target_is_x64 && x87_long_double) Ftl::fatal("-fx87-long-double: the x87 80-bit type exists on x86-64 only");
 
     LexResult lx;
-    PreludeSelection sel = prelude_selection(src, spliced_known ? &spliced : nullptr, cxx || mixed);
-    sel.all |= every_header;
+    PreludeSelection sel = prelude_selection(src, spliced_known ? &spliced : nullptr, cxx || mixed, opt.no_stdincxx);
+    if (!opt.no_stdincxx) sel.all |= every_header;
     auto [img, img_size] = library_image();
     const char* lib_from = Ftl::debug_env().libimage ? "image (FTLC_LIBIMAGE)" : "image (embedded)";
     LibraryLoad load;
     bool from_image = load_library_image(img, img_size, cxx, opt.strict_std, sel.headers, sel.all, lx, load,
-                                         !Ftl::debug_env().libimage);
+                                         !Ftl::debug_env().libimage, opt.no_stdincxx);
     if (!from_image) {
         lib_from = "source (no usable image)";
         if (img && !Ftl::debug_env().libimage && !library_image_current(img, img_size) && !Ftl::diag_no_warnings())
@@ -3292,7 +3359,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         lex(StringView(runtime_source), lx, true);
         lx.runtime_end = lx.tokens.size() - 1;
         set_diag_file("<ftlc prelude>");
-        lex_prelude(sel, cxx, lx);
+        lex_prelude(sel, cxx, lx, opt.no_stdincxx);
     }
     lex_options.cxx = cxx;
     MixedLibrary mixed_lib{&load, {}};
@@ -3433,11 +3500,11 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (!object && !lx.plugins_used.empty())
         emitters = Plugin::with_hook(lx.plugins_used, true);
     Plugin::whole_program = !object;
-    parse_setup.main_optional = opt.assembly || object || opt.reactor;
+    parse_setup.main_optional = opt.assembly || object || opt.reactor || opt.coff;
     Program prog = parse(lx, user_start, cxx);
     if (opt.test_crash == 1) raise(SIGSEGV);
     if (opt.test_crash == 2) Ftl::fatal("internal: a check failed (--test-crash=internal)");
-    Vec<Token>().swap(lx.tokens);
+    if (!prog.mangle_ctx) Vec<Token>().swap(lx.tokens);
     lx.user_raw_owner.reset(), lx.user_raw = nullptr, lx.user_raw_n = 0;
     if (!object && !lx.plugins_used.empty() && !diag_errors()) [[unlikely]] {
         Vec<const Plugin::Plugin*> checks = Plugin::with_hook(lx.plugins_used, false);
@@ -3464,7 +3531,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         diag_summary();
         return 0;
     }
-    if (object) {
+    if (object && !opt.coff) {
         Unit& u = (*units)[0];
         UnorderedSet<StringView> seen;
         char hex[24];
@@ -3493,11 +3560,23 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             prog.host_names[*it][2] = interner().intern(name) + 1;
             if (!contains(prog.roots, *it)) prog.roots.push_back(*it);
         }
-    if (!prog.main && !opt.assembly && !opt.reactor) {
+    if (!prog.main && !opt.assembly && !opt.reactor && !opt.coff) {
         link_again(prog, {}, "main");
         fatal("undefined reference to 'main'");
     }
-    if (!prog.main)
+    if (opt.coff) {
+        prog.roots.clear();
+        for (Func* f : prog.funcs) {
+            if (!f->body || f->runtime || f->dispatcher || f->dispatch_of() || f->fp_thunk) continue;
+            bool is_ginit = interner().name(f->name) == "__ftl_global_init";
+            bool is_tmpl_cls = f->cls && f->cls->sd && (f->cls->sd->tmpl || f->cls->sd->spec_of);
+            bool is_comdat = f->declared_inline || f->in_class || f->tmpl_inst || f->inline_out_of_class
+                || f->implicit || f->defaulted || f->constexpr_kind >= 2 || is_tmpl_cls;
+            bool is_internal = (f->attrs & Ftl::FnAttr::Internal) != 0;
+            if ((is_ginit || f->explicit_inst || (!is_comdat && !is_internal)) && !contains(prog.roots, f))
+                prog.roots.push_back(f);
+        }
+    } else if (!prog.main)
     {
         auto exported = [&](const Func* f) {
             auto it = prog.host_names.find(const_cast<Func*>(f));
@@ -3505,7 +3584,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         };
         bool by_name = opt.reactor && any_of(prog.funcs, [&](const Func* f) { return f->body && exported(f); });
         for (Func* f : prog.funcs)
-            if (f->body && !f->runtime && !f->lazy && !f->dispatcher && !f->implicit && (!by_name || exported(f)))
+            if (f->body && !f->runtime && !f->lazy && !f->dispatcher && !f->implicit && (!by_name || exported(f))
+                && !contains(prog.roots, f))
                 prog.roots.push_back(f);
     }
     Vec<Plugin::Emitted> emitted;
@@ -3538,11 +3618,21 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (warn_on(Warn::UnusedFunction)) lo.reached = &reached;
     Vec<IR::UndefinedUse> undefined_uses;
     lo.undefined = &undefined_uses;
-    lo.link = !opt.assembly;
+    lo.link = !opt.assembly && !opt.coff;
+    lo.coff = opt.coff;
     static const Program* linked = nullptr;
     linked = &prog;
     if (!dropped_members.empty()) IR::undefined_vars_hook = [] { link_again(*linked, {}); };
     IR::Module mod = IR::lower(prog, lo);
+    if (prog.mangle_ctx) {
+        prog.mangle_ctx = nullptr;
+        prog.mangle_fn_cb = nullptr;
+        prog.mangle_var_cb = nullptr;
+        prog.mangle_owner.reset();
+        Vec<Token>().swap(lx.tokens);
+    }
+    mod.pragma_libs = lx.pragma_libs;
+    mod.pragma_linker = lx.pragma_linker;
     if (opt.pgo != Options::Pgo::None) {
         String path = opt.profile.empty() ? opt.output + ".ftlprof" : opt.profile;
         if (String cwd = current_dir(); !path.starts_with("/") && !cwd.empty()) path = cwd + "/" + path;
@@ -3594,6 +3684,10 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     co.isa = opt.isa;
     co.debug = opt.link.debug, co.input = opt.input, co.cxx = cxx;
     co.symbols = opt.assembly;
+    co.coff = opt.coff;
+    co.elf_osabi = opt.elf_osabi;
+    co.elf_use_ctors = opt.elf_use_ctors;
+    co.elf_vis_hidden = opt.elf_vis_hidden;
     co.stack_protector = Ftl::stack_protector;
     co.frame_pointer = opt.link.frame_pointer;
     co.pie = opt.link.pie && !opt.link.glibc_bridge;
@@ -3644,7 +3738,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (diag_errors()) diag_finish();
     if (!undefined_uses.empty()) {
         erase_if(undefined_uses, [](const IR::UndefinedUse& u) { return !u.irf->undefined_called; });
-        if (!undefined_uses.empty() && !opt.assembly) {
+        if (!undefined_uses.empty() && !opt.assembly && !opt.coff) {
             link_again(prog, undefined_uses);
             IR::report_undefined(prog, undefined_uses, lo.units);
         }
@@ -3694,20 +3788,21 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     }
     if (cache_session) cache_session->inputs_done();
     String exe_bytes;
-    if (reuse_program) {
-        Ftl::write_output_file(opt.output.c_str(), {StringView(kept)}, true);
+    const char* out_path = (opt.coff && object) ? object : opt.output.c_str();
+    if (reuse_program && !opt.coff) {
+        Ftl::write_output_file(out_path, {StringView(kept)}, true);
         exe_bytes = std::move(kept);
     } else {
         if (cache_session) Ftl::output_copy = &exe_bytes;
-        exe.write(opt.output.c_str());
+        exe.write(out_path);
         Ftl::output_copy = nullptr;
-        if (same_program && exe_bytes != kept) {
+        if (!opt.coff && same_program && exe_bytes != kept) {
             BuildCache::discard_program(*cache_session->config, cache_session->program);
             fatal("FTLC_CACHE_VERIFY: the executable kept for an equal program differs from a new one");
         }
-        if (same_program) std::fprintf(stderr, "program cache: the same program (verified)\n");
+        if (!opt.coff && same_program) std::fprintf(stderr, "program cache: the same program (verified)\n");
     }
-    if (cache_session) cache_session->wrote('x', opt.output, std::move(exe_bytes));
+    if (cache_session) cache_session->wrote('x', out_path, std::move(exe_bytes));
     {
         Vec<String> outputs;
         if (opt.output != "/dev/null" || !opt.plugin_out.empty()) {
@@ -4070,7 +4165,7 @@ static int source_jobs(const Options& o, const Vec<const char*>& sources) {
         struct stat st;
         if (StringView(in) == "-" || stat(in, &st) != 0 || !S_ISREG(st.st_mode)) return 1;
         if (o.syntax_only) continue;
-        String path = source_stem(in) + ".o";
+        String path = source_stem(in) + (o.coff ? ".obj" : ".o");
         if (!outputs.insert(path).second) return 1;
         if (lstat(path.c_str(), &st) == 0 ? !S_ISREG(st.st_mode) || st.st_nlink != 1 : errno != ENOENT) return 1;
     }
@@ -4273,10 +4368,19 @@ int compile_main(Options& opt) {
             if (!is_object_path(in)) sources.push_back(in);
             else if (!Ftl::diag_no_warnings())
                 Ftl::diag_driver_message(false, String(in) + ": linker input file unused because linking not done");
-        if (opt.output_set && sources.size() > 1 && !opt.syntax_only)
+        if (opt.output_set && sources.size() > 1 && !opt.syntax_only) {
+            if (opt.coff) {
+                Vec<Unit> units;
+                units.reserve(sources.size());
+                for (usize k = 0; k < sources.size(); ++k)
+                    units.push_back(unit_from_source(opt, sources[k], &opt.include_dirs, k)), units.back().fresh = true;
+                opt.input = sources[0];
+                return compile(opt, &units, opt.output.c_str());
+            }
             usage("cannot specify '-o' with '-c' and several files", nullptr);
+        }
         auto one = [&](const char* in) {
-            String out = opt.output_set ? opt.output : source_stem(in) + ".o";
+            String out = opt.output_set ? opt.output : source_stem(in) + (opt.coff ? ".obj" : ".o");
             Vec<Unit> units;
             units.push_back(unit_from_source(opt, in));
             opt.input = in;

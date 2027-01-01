@@ -258,9 +258,11 @@ template <> struct make_signed<unsigned char> { using type = signed char; };
 template <> struct make_signed<unsigned short> { using type = short; };
 template <> struct make_signed<unsigned int> { using type = int; };
 template <> struct make_signed<unsigned long> { using type = long; };
+template <> struct make_signed<__ftl_win_long> { using type = __ftl_win_long; };
+template <> struct make_signed<__ftl_win_ulong> { using type = __ftl_win_long; };
 template <> struct make_signed<unsigned long long> { using type = long long; };
 template <> struct make_signed<unsigned __int128> { using type = __int128; };
-template <> struct make_signed<wchar_t> { using type = int; };
+template <> struct make_signed<wchar_t> { using type = conditional_t<sizeof(wchar_t) == 2, short, int>; };
 template <> struct make_signed<char8_t> { using type = signed char; };
 template <> struct make_signed<char16_t> { using type = short; };
 template <> struct make_signed<char32_t> { using type = int; };
@@ -275,9 +277,11 @@ template <> struct make_unsigned<signed char> { using type = unsigned char; };
 template <> struct make_unsigned<short> { using type = unsigned short; };
 template <> struct make_unsigned<int> { using type = unsigned int; };
 template <> struct make_unsigned<long> { using type = unsigned long; };
+template <> struct make_unsigned<__ftl_win_long> { using type = __ftl_win_ulong; };
+template <> struct make_unsigned<__ftl_win_ulong> { using type = __ftl_win_ulong; };
 template <> struct make_unsigned<long long> { using type = unsigned long long; };
 template <> struct make_unsigned<__int128> { using type = unsigned __int128; };
-template <> struct make_unsigned<wchar_t> { using type = unsigned int; };
+template <> struct make_unsigned<wchar_t> { using type = conditional_t<sizeof(wchar_t) == 2, unsigned short, unsigned int>; };
 template <> struct make_unsigned<char8_t> { using type = unsigned char; };
 template <> struct make_unsigned<char16_t> { using type = unsigned short; };
 template <> struct make_unsigned<char32_t> { using type = unsigned int; };
@@ -1615,14 +1619,38 @@ template <class T> struct allocator {
   constexpr allocator() noexcept {}
   template <class U> constexpr allocator(const allocator<U>&) noexcept {}
   T* allocate(unsigned long n) {
+    if (!n) return nullptr;
     if (n > ~0ul / sizeof(T)) throw bad_array_new_length();
     if constexpr (alignof(T) > 16) return static_cast<T*>(::operator new(n * sizeof(T), align_val_t(alignof(T))));
+#ifdef _WIN64
+    else {
+      unsigned long bytes = n * sizeof(T);
+      if (bytes >= 4096) {
+        unsigned long blk = bytes + 39;
+        if (blk <= bytes) throw bad_array_new_length();
+        unsigned long base = reinterpret_cast<unsigned long>(::operator new(blk));
+        void* p = reinterpret_cast<void*>((base + 39) & ~31ul);
+        static_cast<unsigned long*>(p)[-1] = base;
+        return static_cast<T*>(p);
+      }
+      return static_cast<T*>(::operator new(bytes));
+    }
+#else
     else return static_cast<T*>(::operator new(n * sizeof(T)));
+#endif
   }
   allocation_result<T*> allocate_at_least(unsigned long n) { return {allocate(n), n}; }
-  void deallocate(T* p, unsigned long) {
+  void deallocate(T* p, unsigned long n) {
+    if (!p) return;
     if constexpr (alignof(T) > 16) ::operator delete(p, align_val_t(alignof(T)));
-    else ::operator delete(p);
+#ifdef _WIN64
+    else if (n * sizeof(T) >= 4096) {
+      unsigned long base = reinterpret_cast<unsigned long*>(p)[-1];
+      ::operator delete(reinterpret_cast<void*>(base));
+    } else ::operator delete(p);
+#else
+    else { (void)n; ::operator delete(p); }
+#endif
   }
 };
 [[ftl::hooks(lib_owning_rev = __ftl_owning_rev)]];

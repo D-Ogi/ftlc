@@ -284,7 +284,7 @@ static bool known_non_negative(Inst* v) {
 
 static bool known_non_zero(const Inst* v, int depth = 0) {
     if (v->is_const()) return v->imm != 0;
-    if (v->op == Op::StrAddr || v->op == Op::Alloca) return true;
+    if (v->op == Op::StrAddr || v->op == Op::Alloca || v->op == Op::FuncAddr) return true;
     if (depth > 3) return false;
     if (v->op == Op::Or) return known_non_zero(v->ops[0], depth + 1) || known_non_zero(v->ops[1], depth + 1);
     return false;
@@ -523,7 +523,7 @@ static Inst* match_bswap(Inst* root) {
 
 [[gnu::always_inline]] static inline bool no_simplify_rule(Op op) {
 #define FTL_NO_RULE(b) \
-    (b(Op::Const) | b(Op::FConst) | b(Op::Arg) | b(Op::Alloca) | b(Op::GlobalAddr) | b(Op::StrAddr) | \
+    (b(Op::Const) | b(Op::FConst) | b(Op::Arg) | b(Op::Alloca) | b(Op::GlobalAddr) | b(Op::StrAddr) | b(Op::FuncAddr) | \
     b(Op::Load) | b(Op::Store) | b(Op::Copy) | b(Op::FFma) | \
     b(Op::Call) | b(Op::Syscall) | b(Op::MemCopy) | b(Op::Splat) | b(Op::VSad) | b(Op::VPack) | b(Op::VLane) | \
     b(Op::VOp) | b(Op::VToInt) | b(Op::VMem) | b(Op::VConst) | b(Op::GOp) | b(Op::Br) | b(Op::CondBr) | b(Op::Ret) | \
@@ -3152,6 +3152,7 @@ bool simplify_cfg(Function& f) {
                     v.push_back(i);
                 }
             });
+            if (!f.in_scope_subtree(b->scope, s->scope)) b->scope = f.lca_scope(b->scope, s->scope);
             b->succs = s->succs;
             for (Block* x : s->succs)
                 x->preds.replace(s, b);

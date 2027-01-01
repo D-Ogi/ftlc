@@ -20,7 +20,7 @@ class weak_ptr {
   template <class U> requires __ftl_sp_compat<U, T> weak_ptr(const shared_ptr<U>& s) noexcept : __p(s.__p), __n(s.__n) { __inc(); }
   ~weak_ptr() { __dec(); }
   void __inc() {
-    if (__n) __ftl_cb_inc(&((__ftl_cb*)__n)->w);
+    if (__n) __ftl_cb_inc_w(__n);
   }
   void __dec() {
     if (__n) __ftl_cb_weak_release(__n);
@@ -28,7 +28,7 @@ class weak_ptr {
   weak_ptr& operator=(const weak_ptr& o) noexcept {
     element_type* p = o.__p;
     long* n = o.__n;
-    if (n) __ftl_cb_inc(&((__ftl_cb*)n)->w);
+    if (n) __ftl_cb_inc_w(n);
     __dec();
     __p = p;
     __n = n;
@@ -49,13 +49,13 @@ class weak_ptr {
   template <class U> weak_ptr& operator=(const shared_ptr<U>& s) noexcept {
     element_type* p = s.__p;
     long* n = s.__n;
-    if (n) __ftl_cb_inc(&((__ftl_cb*)n)->w);
+    if (n) __ftl_cb_inc_w(n);
     __dec();
     __p = p;
     __n = n;
     return *this;
   }
-  bool expired() const { return !__n || __builtin_ftl_asm(11 | 8 << 8, 0, __n) == 0; }
+  bool expired() const { return __ftl_cb_use_count(__n) == 0; }
   void reset() {
     __dec();
     __p = nullptr;
@@ -69,7 +69,7 @@ class weak_ptr {
     o.__p = p;
     o.__n = n;
   }
-  long use_count() const { return __n ? (long)__builtin_ftl_asm(11 | 8 << 8, 0, __n) : 0; }
+  long use_count() const { return __ftl_cb_use_count(__n); }
   shared_ptr<T> lock() const {
     shared_ptr<T> r;
     if (__n && __ftl_cb_inc_nz(__n)) {

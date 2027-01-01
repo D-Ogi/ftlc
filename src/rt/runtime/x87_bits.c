@@ -1206,27 +1206,48 @@ void __builtin_prefetch(const void* p, ...) {}
 __thread char* __ftl_alloca_base;
 __thread long __ftl_alloca_top;
 __thread long __ftl_alloca_cap;
+#if defined(_WIN64)
+__thread long __ftl_alloca_comm;
+#endif
 long __ftl_alloca_mark(void) { return __ftl_alloca_top; }
 void __ftl_alloca_release(long m) { __ftl_alloca_top = m; }
 void* __ftl_alloca(unsigned long n, unsigned long align) {
+#if defined(_WIN64)
   if (!__ftl_alloca_base) {
-    long b = -1;
-#if defined(__wasm__)
-    long first = 8L << 20;
+    long cap = 16L << 20;
+    long b = __builtin_syscall(__FTL_NR_mmap, 0, cap, 0, 34, -1, 0);
+    if (b < 0) __ftl_out_of_memory();
+    __ftl_alloca_base = (char*)b;
+    __ftl_alloca_cap = cap;
+    __ftl_alloca_comm = 0;
+  }
+  long p = (__ftl_alloca_top + (long)align - 1) & -(long)align;
+  if (n > (unsigned long)(__ftl_alloca_cap - p)) __builtin_trap();
+  long end = p + (long)n;
+  if (end > __ftl_alloca_comm || !__ftl_alloca_comm) {
+    long want = ((end > 0 ? end : 1L) + 65535L) & ~65535L;
+    if (want > __ftl_alloca_cap) want = __ftl_alloca_cap;
+    if (__builtin_syscall(__FTL_NR_mprotect, (long)(__ftl_alloca_base + __ftl_alloca_comm), want - __ftl_alloca_comm, 3, 0, 0, 0) < 0)
+      __ftl_out_of_memory();
+    __ftl_alloca_comm = want;
+  }
+  __ftl_alloca_top = end;
+  return __ftl_alloca_base + p;
 #else
-    long first = 1L << 30;
-#endif
-    for (long cap = first; b < 0 && cap >= 1L << 20; cap = cap == 1L << 30 ? 8L << 20 : cap >> 1) {
-      b = __builtin_syscall(__FTL_NR_mmap, 0, cap, 3, 34 | 0x4000, -1, 0);
+  if (!__ftl_alloca_base) {
+    void* b = 0;
+    for (long cap = 2L << 20; !b && cap >= 256L << 10; cap >>= 1) {
+      b = malloc((unsigned long)cap);
       __ftl_alloca_cap = cap;
     }
-    if (b < 0) __ftl_out_of_memory();
+    if (!b) __ftl_out_of_memory();
     __ftl_alloca_base = (char*)b;
   }
   long p = (__ftl_alloca_top + (long)align - 1) & -(long)align;
   if (n > (unsigned long)(__ftl_alloca_cap - p)) __builtin_trap();
   __ftl_alloca_top = p + (long)n;
   return __ftl_alloca_base + p;
+#endif
 }
 unsigned long long __builtin_ia32_rdtsc(void) { return (unsigned long long)__builtin_ftl_asm(4); }
 static int __ftl_atomic_locks[64 * 16];

@@ -1066,7 +1066,11 @@ int puts(const char* s) {
 
 __thread char* __ftl_pending_free;
 void __ftl_free_later(char* p) {
+#if defined(_WIN64)
+  if (p) free(p);
+#else
   char* q = __ftl_pending_free;
   __ftl_pending_free = p;
   if (q) free(q);
+#endif
 }

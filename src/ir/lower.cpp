@@ -39,6 +39,123 @@ Ty abi_ty(const Type* t) { return t->kind == TypeKind::Float ? Ty::F32 : value_t
 
 Ty mem_ty(const Type* t) { return mem_tys[usize(t->kind)]; }
 static const Type* ref_word() { return target_ptr_size == 8 ? Types::long_type : Types::char_ptr_type; }
+static bool is_coff_external_crt(const Func* f) {
+    if (!f->runtime || f->user_def || f->cls || f->tmpl_inst || f->inst_of) return false;
+    StringView n = interner().name(f->name);
+    if (n.starts_with("std::")) n.remove_prefix(5);
+    static constexpr StringView crt_c[] = {
+        "memcpy", "memmove", "memset", "memcmp", "memchr",
+        "strlen", "strcmp", "strncmp", "strchr", "strrchr", "strstr", "strcpy", "strncpy", "strcat", "strncat",
+        "strspn", "strcspn", "strpbrk", "strtok", "strnlen",
+#if !defined(FTL_ABI_WIN64)
+        "strtok_r", "strdup", "strndup", "strcasecmp", "strncasecmp",
+        "aligned_alloc", "posix_memalign",
+        "fseeko", "ftello", "fileno", "fdopen",
+        "gmtime_r", "localtime_r",
+        "clock_gettime", "nanosleep", "usleep", "sleep", "gettimeofday", "sched_yield",
+        "open", "close", "read", "write", "pread", "pwrite", "lseek", "fsync", "fdatasync", "ftruncate", "stat", "fstat", "lstat",
+        "mkdir", "rmdir", "unlink", "access", "getcwd", "chdir", "opendir", "readdir", "closedir", "mmap", "munmap", "mprotect",
+        "msync", "madvise", "statvfs", "flock", "realpath", "mkstemp", "symlink", "readlink", "chmod", "chown", "umask", "utime", "utimes",
+        "getpid", "getppid", "gettid", "getuid", "geteuid", "getgid", "getegid", "sysconf", "pathconf", "fpathconf", "getpagesize",
+        "getrlimit", "setrlimit", "getrusage", "getrandom", "getentropy", "arc4random", "arc4random_buf", "arc4random_uniform",
+        "isatty", "pipe", "dup", "dup2", "fcntl", "ioctl", "poll", "select", "pselect", "setenv", "unsetenv", "timegm",
+        "sigaction", "sigprocmask", "kill", "waitpid", "fork", "execv", "execve", "execvp",
+        "dlopen", "dlsym", "dlclose", "dlerror",
+        "socket", "socketpair", "connect", "bind", "listen", "accept", "accept4", "shutdown",
+        "send", "sendto", "sendmsg", "recv", "recvfrom", "recvmsg",
+        "setsockopt", "getsockopt", "getsockname", "getpeername",
+        "getaddrinfo", "freeaddrinfo", "gai_strerror", "getnameinfo",
+        "inet_pton", "inet_ntop", "inet_addr", "inet_aton", "inet_ntoa",
+        "gethostname", "gethostbyname", "gethostbyaddr", "if_nametoindex", "if_indextoname", "getifaddrs", "freeifaddrs",
+        "pthread_create", "pthread_join", "pthread_detach", "pthread_self", "pthread_equal", "pthread_exit",
+        "pthread_mutex_init", "pthread_mutex_destroy", "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_unlock",
+        "pthread_mutexattr_init", "pthread_mutexattr_destroy", "pthread_mutexattr_settype",
+        "pthread_cond_init", "pthread_cond_destroy", "pthread_cond_wait", "pthread_cond_timedwait", "pthread_cond_signal", "pthread_cond_broadcast",
+        "pthread_rwlock_init", "pthread_rwlock_destroy", "pthread_rwlock_rdlock", "pthread_rwlock_wrlock", "pthread_rwlock_unlock",
+        "pthread_key_create", "pthread_key_delete", "pthread_getspecific", "pthread_setspecific", "pthread_once",
+#endif
+        "atoi", "atol", "atoll", "atof", "strtol", "strtoul", "strtoll", "strtoull", "strtod", "strtof", "strtold",
+        "abort", "exit", "_exit", "_Exit", "atexit", "malloc", "free", "realloc", "calloc",
+        "qsort", "bsearch",
+        "printf", "fprintf", "sprintf", "snprintf", "vprintf", "vfprintf", "vsprintf", "vsnprintf", "puts", "putchar",
+        "scanf", "fscanf", "sscanf", "vscanf", "vfscanf", "vsscanf",
+        "fopen", "freopen", "fclose", "fflush", "fread", "fwrite", "fgetc", "getc", "fputc", "putc",
+        "fgets", "fputs", "ungetc", "fseek", "ftell", "rewind", "fgetpos", "fsetpos", "feof", "ferror",
+        "clearerr", "setvbuf", "setbuf", "tmpfile", "remove", "rename", "perror", "getchar",
+        "strerror", "getenv", "system", "rand", "srand", "setlocale", "localeconv", "signal", "raise",
+        "clock", "time", "gmtime", "localtime", "mktime", "difftime", "strftime", "asctime", "ctime",
+        "wcslen", "wcscmp", "wcsncmp", "wcscpy", "wcsncpy", "wcscat", "wcsncat", "wcschr", "wcsrchr", "wcsstr",
+        "wcspbrk", "wcsspn", "wcscspn", "wcstok", "wcscoll", "wcsxfrm", "wcsnlen", "wcsftime",
+        "wcstol", "wcstoul", "wcstoll", "wcstoull", "wcstod", "wcstof",
+        "swprintf", "vswprintf", "fwprintf", "vfwprintf", "wprintf", "vwprintf",
+        "swscanf", "vswscanf", "fwscanf", "vfwscanf", "wscanf", "vwscanf",
+        "fgetwc", "fputwc", "fgetws", "fputws", "getwc", "putwc", "getwchar", "putwchar", "ungetwc",
+        "iswalnum", "iswalpha", "iswblank", "iswcntrl", "iswdigit", "iswgraph", "iswlower", "iswprint", "iswpunct", "iswspace", "iswupper", "iswxdigit", "towlower", "towupper",
+        "mbstowcs", "wcstombs", "mbtowc", "wctomb", "mblen", "mbrtowc", "wcrtomb",
+        "isalpha", "isdigit", "isalnum", "isspace", "isxdigit", "isupper", "islower", "ispunct", "isprint", "iscntrl", "isgraph", "isblank", "toupper", "tolower",
+        "__ftl_pure_virtual", "__ftl_uncaught", "__ftl_out_of_memory",
+    };
+    for (StringView x : crt_c)
+        if (n == x) return true;
+    static constexpr StringView crt_f64[] = {
+        "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
+        "asinh", "acosh", "atanh", "exp", "exp2", "expm1", "log", "log10", "log2", "log1p",
+        "pow", "sqrt", "cbrt", "hypot", "ceil", "floor", "fabs", "fmod", "remainder",
+        "ldexp", "frexp", "modf", "trunc", "round", "lround", "llround", "rint", "nearbyint", "copysign", "fma", "fmin", "fmax",
+    };
+    if (f->ty && f->ty->base && f->ty->base->kind == TypeKind::Double
+        && !f->ty->params.empty() && f->ty->params[0]->kind == TypeKind::Double) {
+        for (StringView x : crt_f64)
+            if (n == x) return true;
+    }
+    static constexpr StringView crt_f32[] = {
+        "sinf", "cosf", "tanf", "asinf", "acosf", "atanf", "atan2f", "sinhf", "coshf", "tanhf",
+        "asinhf", "acoshf", "atanhf", "expf", "exp2f", "expm1f", "logf", "log10f", "log2f", "log1pf",
+        "powf", "sqrtf", "cbrtf", "ceilf", "floorf", "fmodf", "remainderf",
+        "modff", "truncf", "roundf", "lroundf", "llroundf", "rintf", "nearbyintf", "copysignf", "fmaf", "fminf", "fmaxf",
+#if !defined(FTL_ABI_WIN64)
+        "hypotf", "fabsf", "ldexpf", "frexpf",
+#endif
+    };
+    if (f->ty && f->ty->base && f->ty->base->kind == TypeKind::Float
+        && !f->ty->params.empty() && f->ty->params[0]->kind == TypeKind::Float) {
+        for (StringView x : crt_f32)
+            if (n == x) return true;
+    }
+    return false;
+}
+
+#if defined(FTL_ABI_WIN64)
+static bool win64_msvc_vec_return(const Type* t) {
+    if (!t || !t->is_struct() || !t->sd || (t->size != 16 && t->size != 32)) return false;
+    StringView n = interner().name(t->sd->name);
+    if (t->size == 16) return n == "__m128" || n == "__m128i" || n == "__m128d";
+    return n == "__m256" || n == "__m256i" || n == "__m256d";
+}
+
+static bool win64_msvc_reg_return(const Type* t) {
+    if (!t || !t->is_struct() || !t->sd) return false;
+    if (t->size != 1 && t->size != 2 && t->size != 4 && t->size != 8) return false;
+    const StructDef* sd = t->sd;
+    if (sd->polymorphic || !sd->vbases.empty() || !sd->bases.empty() || sd->dtor) return false;
+    if (!sd->nonpub.empty()) return false;
+    for (Func* m : sd->methods.all()) {
+        if (m->is_ctor && !m->implicit && !m->defaulted) return false;
+        if (m->method && interner().name(m->method) == "operator=" && !m->implicit && !m->defaulted) return false;
+    }
+    for (const Field& fl : sd->fields)
+        if (fl.ty && fl.ty->is_struct() && !win64_msvc_reg_return(fl.ty)) return false;
+    return true;
+}
+
+static bool win64_byval_in_reg(const Type* p) {
+    if (!p || p->kind != TypeKind::Ref || !p->copy_in || !p->base) return false;
+    const Type* t = p->base;
+    if (!t->is_struct() || !t->sd) return false;
+    if (t->size != 1 && t->size != 2 && t->size != 4 && t->size != 8) return false;
+    return trivially_copyable(const_cast<Type*>(t));
+}
+#endif
 
 [[gnu::noinline]] static void mark_musttail(Function& f, Inst* c, SrcLoc at) {
     c->musttail = true;
@@ -250,6 +367,158 @@ bool sysv_ret_pieces(Type* t, SmallVec<Function::RetPiece, 2>& out) {
     return true;
 }
 
+static bool sysv_is_avx256(const Type* t) {
+    if (!t || !t->is_struct() || !t->sd || t->size != 32) return false;
+    StringView n = interner().name(t->sd->name);
+    return n == "__m256" || n == "__m256i" || n == "__m256d";
+}
+
+static bool sysv_is_sse128(const Type* t) {
+    if (!t || !t->is_struct() || !t->sd || t->size != 16) return false;
+    StringView n = interner().name(t->sd->name);
+    return n == "__m128" || n == "__m128i" || n == "__m128d";
+}
+
+static Function::SysvRet sysv_classify_ret(Type* t) {
+    using enum SysvClass;
+    Function::SysvRet r;
+    if (!t || !t->is_aggregate()) return r;
+    r.bytes = t->size;
+    if (!t->is_struct() || !t->sd || !trivially_copyable(t)) {
+        r.kind = 2;
+        return r;
+    }
+    if (sysv_is_avx256(t)) {
+        r.kind = 1;
+        r.nwords = 1;
+        r.wty[0] = Ty::V256;
+        return r;
+    }
+    if (sysv_is_sse128(t)) {
+        r.kind = 1;
+        r.nwords = 1;
+        r.wty[0] = Ty::V128;
+        return r;
+    }
+    if (!t->size || t->size > 16) {
+        r.kind = 2;
+        return r;
+    }
+    SysvClass cls[2] = {None, None};
+    sysv_classify(t, 0, cls);
+    if (cls[0] == Memory || cls[1] == Memory || cls[0] == X87 || cls[1] == X87) {
+        r.kind = 2;
+        return r;
+    }
+    if (cls[0] == None && cls[1] == None) {
+        r.kind = 1;
+        r.nwords = 0;
+        return r;
+    }
+    if (cls[0] == SseUp) cls[0] = Sse;
+    if (cls[0] == Sse && cls[1] == SseUp) {
+        r.kind = 1;
+        r.nwords = 1;
+        r.wty[0] = Ty::V128;
+        return r;
+    }
+    r.kind = 1;
+    r.nwords = 0;
+    for (u32 w = 0; w * 8 < t->size && w < 2; ++w) {
+        u32 len = std::min<u32>(8, t->size - w * 8);
+        if (cls[w] == Sse || cls[w] == SseUp) {
+            r.wty[r.nwords++] = (len <= 4) ? Ty::F32 : Ty::F64;
+        } else if (cls[w] == Integer) {
+            r.wty[r.nwords++] = Ty::I64;
+        }
+    }
+    return r;
+}
+
+static Function::SysvParam sysv_classify_param(const Type* raw, int& gi, int& fi) {
+    using enum SysvClass;
+    Function::SysvParam p;
+    if (!raw || raw->kind != TypeKind::Ref || !raw->copy_in || !raw->base || !raw->base->is_struct() || !raw->base->sd) {
+        if (raw && (raw->kind == TypeKind::Float || raw->kind == TypeKind::Double)) ++fi;
+        else ++gi;
+        return p;
+    }
+    Type* t = const_cast<Type*>(raw->base);
+    if (!trivially_copyable(t)) {
+        ++gi;
+        return p;
+    }
+    p.bytes = t->size;
+    p.align = u16(max<u32>(t->align, 8));
+    if (sysv_is_avx256(t)) {
+        if (fi < 8) {
+            p.kind = 1; p.nwords = 1; p.wty[0] = Ty::V256;
+            ++fi;
+        } else {
+            p.kind = 2; p.align = 32;
+        }
+        return p;
+    }
+    if (sysv_is_sse128(t)) {
+        if (fi < 8) {
+            p.kind = 1; p.nwords = 1; p.wty[0] = Ty::V128;
+            ++fi;
+        } else {
+            p.kind = 2; p.align = 16;
+        }
+        return p;
+    }
+    if (t->size > 16) {
+        p.kind = 2;
+        return p;
+    }
+    SysvClass cls[2] = {None, None};
+    sysv_classify(t, 0, cls);
+    if (cls[0] == Memory || cls[1] == Memory || cls[0] == X87 || cls[1] == X87) {
+        p.kind = 2;
+        return p;
+    }
+    if (cls[0] == None && cls[1] == None) {
+        p.kind = 1;
+        p.nwords = 0;
+        return p;
+    }
+    if (cls[0] == SseUp) cls[0] = Sse;
+    if (cls[0] == Sse && cls[1] == SseUp) {
+        if (fi < 8) {
+            p.kind = 1; p.nwords = 1; p.wty[0] = Ty::V128;
+            ++fi;
+        } else {
+            p.kind = 2;
+        }
+        return p;
+    }
+    int need_g = 0, need_f = 0;
+    Ty wty[2] = {Ty::None, Ty::None};
+    u8 nw = 0;
+    for (u32 w = 0; w * 8 < t->size && w < 2; ++w) {
+        u32 len = std::min<u32>(8, t->size - w * 8);
+        if (cls[w] == Sse || cls[w] == SseUp) {
+            wty[nw++] = (len <= 4) ? Ty::F32 : Ty::F64;
+            ++need_f;
+        } else if (cls[w] == Integer) {
+            wty[nw++] = Ty::I64;
+            ++need_g;
+        }
+    }
+    if (gi + need_g <= 6 && fi + need_f <= 8) {
+        p.kind = 1;
+        p.nwords = nw;
+        p.wty[0] = wty[0];
+        p.wty[1] = wty[1];
+        gi += need_g;
+        fi += need_f;
+    } else {
+        p.kind = 2;
+    }
+    return p;
+}
+
 bool reg_ret_pieces(Type* t, SmallVec<Function::RetPiece, 2>& out, u32 limit) {
     if (!t->is_struct() || t->size > limit || !trivially_copyable(t)) return false;
     if (target_has_vec128_int && t->size == 16 && vector_object_align(t) == 16) {
@@ -369,6 +638,18 @@ class Lowerer {
     static Module run(Program& prog, const LowerOptions& opts) {
         LowerShared sh{prog, opts};
         Module& mod = sh.mod;
+        mod.coff = opts.coff;
+        mod.indirect_callee = arena().make<Function>();
+        mod.indirect_callee->name = "__ftl_indirect_call";
+        mod.indirect_callee->is_indirect = true;
+        mod.indirect_callee->undefined = true;
+        mod.indirect_callee->attrs |= FnAttr::NoInline;
+        mod.indirect_va_callee = arena().make<Function>();
+        mod.indirect_va_callee->name = "__ftl_indirect_call_va";
+        mod.indirect_va_callee->is_indirect = true;
+        mod.indirect_va_callee->undefined = true;
+        mod.indirect_va_callee->variadic = true;
+        mod.indirect_va_callee->attrs |= FnAttr::NoInline;
         mod.strings = std::move(*prog.strings);
         mod.string_used.assign(mod.strings.size(), false);
         mod.global_uses_ready = true;
@@ -394,22 +675,46 @@ class Lowerer {
             if (g->own_name && gl.name == "environ") gl.name += '.';
             if (!g->cdata().empty()) gl.data = std::move(g->data());
             gl.size = u32(max<usize>(g->ty->size, gl.data.size()));
-            u32 by_size = gl.size >= 64 ? 64 : gl.size >= 16 ? 16 : 1;
+            u32 by_size = g->tls ? (gl.size >= 16 ? 16 : 1) : (gl.size >= 64 ? 64 : gl.size >= 16 ? 16 : 1);
             gl.align = max<u32>(max<u32>(g->ty->align, g->align), by_size);
             gl.zero = g->crelocs().empty()
                 && (!g->has_init || std::all_of(gl.data.begin(), gl.data.end(), [](u8 b) { return b == 0; }));
             gl.tls = g->tls;
             gl.lazy_guard = g->lazy_guard;
             gl.readonly = g->ro_image && !g->tls && !g->lazy_guard && !has_mutable(g->ty);
+            if (opts.coff) {
+                if (prog.mangle_var_cb) gl.mangled = prog.mangle_var_cb(prog.mangle_ctx, g);
+                else if (auto it = prog.msvc_var_names.find(g); it != prog.msvc_var_names.end()) gl.mangled = it->second;
+                StringView gn = gl.name;
+                StringView gm = gl.mangled;
+                bool tu_local = gm.find("__lambda") != StringView::npos
+                    || gm.find("?A0x00000000@") != StringView::npos
+                    || gm.find("?L_") != StringView::npos
+                    || gm.find("12_GLOBAL__N_1") != StringView::npos
+                    || gm.find("__ftl_lc") != StringView::npos
+                    || gm.find("<unnamed-enum>") != StringView::npos
+                    || gm.find("__unnamed_enum") != StringView::npos;
+                bool synth = !g->vtbl_cls && !g->guarded_var && (gn.empty() || gn.starts_with("__ftl_") || gn.starts_with("__nttp") || gn.starts_with(".")
+                    || gn.find("::__ftl_") != StringView::npos);
+                gl.coff_external_undef = g->undefined || g->weak_undef;
+                gl.coff_internal = !gl.coff_external_undef
+                    && (tu_local || synth || g->runtime || g->internal_linkage || g->header_static != 0 || (g->const_image && !g->is_inline));
+                gl.coff_comdat = !gl.coff_internal && !gl.coff_external_undef && (g->is_inline || g->vtmpl != nullptr);
+                gl.coff_force_emit = g->force_emit;
+            }
             mod.lazy_guards |= g->lazy_guard;
             for (auto& r : g->crelocs()) {
+                if (r.target_fn) {
+                    gl.relocs.push_back({r.offset, -1, -1, r.addend, nullptr});
+                    continue;
+                }
                 if (r.target && r.target->weak_undef) [[unlikely]] {
                     u64 v = u64(r.addend);
                     std::memcpy(gl.data.data() + r.offset, &v, target_ptr_size);
                     continue;
                 }
                 gl.relocs.push_back(
-                    {r.offset, r.target ? -1 : r.string_index, r.target ? r.target->id : -1, r.addend}
+                    {r.offset, r.target ? -1 : r.string_index, r.target ? r.target->id : -1, r.addend, nullptr}
                 );
                 if (!r.target) mod.string_used[r.string_index] = true;
             }
@@ -423,6 +728,16 @@ class Lowerer {
             Lowerer l(sh, top);
             if (prog.main) l.func_of(prog.main);
             for (Func* r : prog.roots) l.func_of(r);
+            for (usize gi = 0; gi < prog.globals.size(); ++gi) {
+                const Var* g = prog.globals[gi];
+                if (opts.coff && g->is_inline) continue; // COMDAT globals resolve target_fn on-demand when live
+                usize ri = 0;
+                for (const auto& r : g->crelocs()) {
+                    if (r.target && r.target->weak_undef && !r.target_fn) continue;
+                    if (r.target_fn) mod.globals[gi].relocs[ri].func = l.func_of(r.target_fn);
+                    ++ri;
+                }
+            }
         }
         for (usize done = 0; done < sh.created.size();) {
             Vec<Func*> wave(sh.created.begin() + done, sh.created.end());
@@ -454,7 +769,9 @@ class Lowerer {
             for (u32 nd : r.nodes) {
                 if (seen[nd]) continue;
                 seen[nd] = 1;
-                if (!sh.node[nd].f->body) {
+                if (!sh.node[nd].f->body
+                    || (opts.coff && is_coff_external_crt(sh.node[nd].f))
+                ) {
                     undefined.push_back({sh.node[nd].f, user});
                     continue;
                 }
@@ -468,6 +785,97 @@ class Lowerer {
             u32 nd = take_back(work);
             user = sh.node[nd].f;
             reach(*sh.node[nd].refs);
+        }
+        if (opts.coff) {
+            // Pull in associative COMDAT dynamic initializers and COMDAT global target_fn relocs (e.g. vtables)
+            // ONLY for inline globals actually used by live code/data.
+            UnorderedMap<i32, Func*> assoc_map;
+            for (Func* af : prog.funcs)
+                if (af && af->body && af->assoc_var && af->assoc_var->id >= 0)
+                    assoc_map[af->assoc_var->id] = af;
+            Vec<u8> used_glob(mod.globals.size(), 0);
+            Vec<u8> relocs_resolved(mod.globals.size(), 0);
+            Vec<i32> gwork;
+            auto mark_g = [&](i32 gi) {
+                if (gi >= 0 && usize(gi) < used_glob.size() && !used_glob[gi]) {
+                    used_glob[gi] = 1;
+                    gwork.push_back(gi);
+                }
+            };
+            for (usize gi = 0; gi < mod.globals.size(); ++gi) {
+                const Global& g = mod.globals[gi];
+                if (!g.coff_internal && !g.coff_external_undef && (!g.coff_comdat || g.coff_force_emit)) mark_g(i32(gi));
+            }
+            // C++17 [basic.start.dynamic]: non-template inline variables with dynamic
+            // initializers must run even if never referenced by name (e.g. self-registering globals).
+            for (const auto& [gi, af] : assoc_map) {
+                const Var* av = af->assoc_var;
+                bool is_tmpl_var = av->vtmpl != nullptr
+                    || (av->cls && av->cls->sd && (av->cls->sd->tmpl || av->cls->sd->spec_of));
+                if (!is_tmpl_var && !av->runtime) mark_g(gi);
+            }
+            usize scanned_fn = 0;
+            auto scan_fns = [&] {
+                for (; scanned_fn < mod.funcs.size(); ++scanned_fn) {
+                    const Function* fn = mod.funcs[scanned_fn];
+                    for (const Block* b : fn->blocks)
+                        for (const Inst* ins : b->insts)
+                            if (ins->op == Op::GlobalAddr) mark_g(i32(ins->imm));
+                }
+                while (!gwork.empty()) {
+                    i32 gi = take_back(gwork);
+                    for (const auto& r : mod.globals[gi].relocs)
+                        if (r.global_index >= 0) mark_g(r.global_index);
+                }
+            };
+            for (;;) {
+                scan_fns();
+                Vec<Func*> added;
+                Vec<i32> newly_used_comdat;
+                for (usize gi = 0; gi < prog.globals.size(); ++gi) {
+                    if (used_glob[gi] && prog.globals[gi]->is_inline && !relocs_resolved[gi]
+                        && !prog.globals[gi]->crelocs().empty()) {
+                        relocs_resolved[gi] = 1;
+                        newly_used_comdat.push_back(i32(gi));
+                    }
+                }
+                for (auto it = assoc_map.begin(); it != assoc_map.end();) {
+                    if (usize(it->first) < used_glob.size() && used_glob[it->first]) {
+                        added.push_back(it->second);
+                        it = assoc_map.erase(it);
+                    } else ++it;
+                }
+                if (added.empty() && newly_used_comdat.empty()) break;
+                LoweredRefs extra;
+                usize before_created = sh.created.size();
+                {
+                    Lowerer l(sh, extra);
+                    for (Func* af : added) l.func_of(af);
+                    for (i32 gi : newly_used_comdat) {
+                        const Var* g = prog.globals[gi];
+                        usize ri = 0;
+                        for (const auto& r : g->crelocs()) {
+                            if (r.target && r.target->weak_undef && !r.target_fn) continue;
+                            if (r.target_fn) mod.globals[gi].relocs[ri].func = l.func_of(r.target_fn);
+                            ++ri;
+                        }
+                    }
+                }
+                for (usize ci = before_created; ci < sh.created.size(); ++ci) {
+                    Func* cf = sh.created[ci];
+                    LoweredRefs* r = sh.new_refs(cf);
+                    Lowerer l(sh, *r);
+                    l.lower_func(cf, LowerShared::node_of(cf).irf);
+                }
+                if (seen.size() < sh.node.size()) seen.resize(sh.node.size(), 0);
+                reach(extra);
+                while (!work.empty()) {
+                    u32 nd = take_back(work);
+                    user = sh.node[nd].f;
+                    if (seen.size() < sh.node.size()) seen.resize(sh.node.size(), 0);
+                    reach(*sh.node[nd].refs);
+                }
+            }
         }
 #if !defined(FTL_OS_LINUX)
         lower_host_names(prog, mod,
@@ -483,9 +891,15 @@ class Lowerer {
             for (usize k = 0; k < mod.strings.size(); ++k)
                 if (mod.strings[k].capacity() >= Program::large_string && !mod.string_used[k])
                     String().swap(mod.strings[k]);
-        if (!undefined_vars.empty() && opts.link) report_undefined_vars(undefined_vars);
+        if (!undefined_vars.empty() && opts.link && !opts.coff) report_undefined_vars(undefined_vars);
+        if (opts.coff) {
+            for (auto [v, u] : undefined_vars) {
+                (void)u;
+                if (v->id >= 0 && usize(v->id) < mod.globals.size()) mod.globals[v->id].coff_external_undef = true;
+            }
+        }
         UnorderedSet<const Func*> uncallable;
-        if (!undefined.empty()) uncallable = never_taken(sh, mod, seen, undefined);
+        if (!undefined.empty() && !opts.coff) uncallable = never_taken(sh, mod, seen, undefined);
         for (auto [g, u] : undefined) {
             Function* irf = LowerShared::node_of(g).irf;
             // The Windows by-value adapter has a body. Its raw declaration is the host import.
@@ -496,6 +910,7 @@ class Lowerer {
                 continue;
             }
             irf->undefined = true;
+            irf->attrs |= FnAttr::NoInline;
             if (g->runtime && target_host_function(irf->name)) continue;
             if (elsewhere(irf)) continue;
             opts.undefined->push_back({g, u, irf});
@@ -525,7 +940,7 @@ class Lowerer {
                         mod.string_used.push_back(true);
                     }
                 }
-        mod.main = prog.main ? LowerShared::node_of(prog.main).irf : nullptr;
+        mod.main = (prog.main && !opts.coff) ? LowerShared::node_of(prog.main).irf : nullptr;
         if (prog.exc_active) mod.exc_flag = prog.exc_active->id;
         mod.fn_ids = prog.fn_ids;
         mod.coroutines = prog.has_coroutines;
@@ -583,7 +998,8 @@ class Lowerer {
         for (usize nd = 0; nd < seen.size(); ++nd)
             if (const Func* f = sh.node[nd].f; seen[nd] && f->body && !calls_by_id(f)) {
                 reached.insert(f);
-                for (u32 to : sh.node[nd].refs->nodes) out.erase(sh.node[to].f);
+                if (sh.node[nd].refs)
+                    for (u32 to : sh.node[nd].refs->nodes) out.erase(sh.node[to].f);
             }
         auto idle = [&](const Func* g) {
             auto it = prog.fn_takers.find(g);
@@ -739,8 +1155,10 @@ class Lowerer {
     bool names_addr_ = false;
     bool in_loop_cond_ = false;
     u32 alloca_count_ = 0;
+    u32 cur_scope_ = 0;
     Block* cur_ = nullptr;
     Block* entry_ = nullptr;
+    Inst* sret_slot_ = nullptr;
     Vec<Inst*> slots_;
     Vec<u8> decl_lowered_;
     Vec<u8> pun_ptr_;
@@ -758,8 +1176,117 @@ class Lowerer {
         irf->name = String(interner().name(f->name));
         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
         irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
+        irf->variadic = f->ty->variadic;
+        irf->fixed_params = u8(min<usize>(f->ty->params.size(), 255));
         for (Type* p : f->ty->params) irf->params.push_back(abi_ty(p));
-        if (f->body && f->ty->base->is_aggregate() && !f->ty->params.empty()
+        if (opts_.coff) {
+            if (prog_.mangle_fn_cb) {
+                if (jobs() > 1) {
+                    Guard lock(sh_.mu);
+                    irf->mangled = prog_.mangle_fn_cb(prog_.mangle_ctx, f);
+                } else {
+                    irf->mangled = prog_.mangle_fn_cb(prog_.mangle_ctx, f);
+                }
+            } else if (auto it = prog_.msvc_fn_names.find(f); it != prog_.msvc_fn_names.end()) irf->mangled = it->second;
+            if (irf->mangled.empty()) {
+#if defined(FTL_ABI_WIN64)
+                if (irf->name == "__ftl_pure_virtual") irf->mangled = "_purecall";
+#else
+                if (irf->name == "__ftl_pure_virtual") irf->mangled = "__cxa_pure_virtual";
+#endif
+                else if (irf->name == "__ftl_uncaught" || irf->name == "__ftl_out_of_memory") irf->mangled = "abort";
+            }
+            StringView fm = irf->mangled;
+            bool tu_local = fm.find("__lambda") != StringView::npos
+                || fm.find("?A0x00000000@") != StringView::npos
+                || fm.find("?L_") != StringView::npos
+                || fm.find("12_GLOBAL__N_1") != StringView::npos
+                || fm.find("__ftl_lc") != StringView::npos
+                || fm.find("<unnamed-enum>") != StringView::npos
+                || fm.find("__unnamed_enum") != StringView::npos
+                || irf->name.find("::__ftl_") != StringView::npos
+                || (f->cls && f->cls->sd && (f->cls->sd->is_closure || f->cls->sd->local_class));
+            irf->coff_global_init = (irf->name == "__ftl_global_init");
+            irf->coff_assoc_global = f->assoc_var ? f->assoc_var->id : -1;
+            irf->coff_internal = (tu_local && f->body != nullptr)
+                || ((irf->coff_assoc_global < 0) && !f->del_dtor_cls
+                    && (((f->attrs & FnAttr::Internal) != 0) || irf->coff_global_init
+                        || f->dispatch_of() != nullptr || f->fp_thunk || f->dispatcher || irf->name.starts_with("__ftl_") || f->runtime
+                        || irf->name.ends_with("::__dsize") || irf->name.ends_with("::__mdel")
+                        || irf->name.ends_with("::__ddel") || irf->name.find("::__dcoff_") != String::npos));
+            bool is_tmpl_cls = f->cls && f->cls->sd && (f->cls->sd->tmpl || f->cls->sd->spec_of);
+            irf->coff_comdat = !irf->coff_internal
+                && (irf->coff_assoc_global >= 0 || f->del_dtor_cls != nullptr || f->declared_inline || f->in_class
+                    || f->tmpl_inst || f->inline_out_of_class || f->implicit || f->defaulted
+                    || f->constexpr_kind >= 2 || is_tmpl_cls);
+#if defined(FTL_ABI_WIN64)
+            if (!f->dispatcher) {
+                if (f->ty->base->is_aggregate() && !f->ty->params.empty() && f->ty->params[0]->kind == TypeKind::Ptr) {
+                    bool vec_ret = win64_msvc_vec_return(f->ty->base);
+                    if (vec_ret || (!(f->cls && !f->is_static) && win64_msvc_reg_return(f->ty->base))) {
+                        irf->win64_reg_ret = true;
+                        irf->win64_reg_ret_size = u8(f->ty->base->size);
+                        irf->ret_ty = vec_ret ? (f->ty->base->size == 16 ? Ty::V128 : Ty::V256)
+                                              : (f->ty->base->size <= 4 ? Ty::I32 : Ty::I64);
+                        irf->params.erase(irf->params.begin());
+                    } else {
+                        irf->win64_sret = true;
+                        irf->ret_ty = Ty::I64;
+                        if (f->cls && !f->is_static && f->ty->params.size() >= 2) {
+                            irf->win64_this_sret = true;
+                            swap(irf->params[0], irf->params[1]);
+                        }
+                    }
+                } else if (f->is_ctor && f->cls && !f->ty->params.empty()) {
+                    irf->win64_ctor_ret = true;
+                    irf->ret_ty = Ty::I64;
+                }
+                for (usize i = f->hidden; i < f->ty->params.size() && i < 64; ++i)
+                    if (win64_byval_in_reg(f->ty->params[i])) irf->win64_val_params |= u64{1} << i;
+            }
+#else
+            if (!f->dispatcher) {
+                irf->params.clear();
+                irf->sysv_params.clear();
+                irf->sysv_byval.clear();
+                int gi = 0, fi = 0;
+                usize first_p = 0;
+                if (f->ty->base->is_aggregate() && !f->ty->params.empty() && f->ty->params[0]->kind == TypeKind::Ptr) {
+                    irf->sysv_ret = sysv_classify_ret(f->ty->base);
+                    first_p = 1;
+                    if (irf->sysv_ret.kind == 1) {
+                        irf->ret_ty = irf->sysv_ret.nwords > 0 ? irf->sysv_ret.wty[0] : Ty::None;
+                    } else {
+                        irf->ret_ty = Ty::I64;
+                        irf->params.push_back(Ty::I64);
+                        ++gi;
+                    }
+                }
+                irf->sysv_params.resize(f->ty->params.size());
+                for (usize i = first_p; i < f->ty->params.size(); ++i) {
+                    Type* pt = f->ty->params[i];
+                    if (i < f->hidden) {
+                        irf->params.push_back(abi_ty(pt));
+                        ++gi;
+                    } else {
+                        Function::SysvParam sp = sysv_classify_param(pt, gi, fi);
+                        irf->sysv_params[i] = sp;
+                        if (sp.kind == 0) {
+                            irf->params.push_back(abi_ty(pt));
+                        } else if (sp.kind == 1) {
+                            for (u8 w = 0; w < sp.nwords; ++w) irf->params.push_back(sp.wty[w]);
+                        } else {
+                            u16 pidx = u16(irf->params.size());
+                            irf->params.push_back(Ty::I64);
+                            irf->sysv_byval.push_back({pidx, u16(sp.bytes), sp.align});
+                        }
+                    }
+                }
+                irf->fixed_params = u8(min<usize>(irf->params.size(), 255));
+            }
+#endif
+        }
+        if (!opts_.coff && f->body && f->ty->base->is_aggregate() && !f->ty->params.empty()
             && f->ty->params[0]->kind == TypeKind::Ptr) {
             irf->reg_ret = target_is_x64 && (f->attrs & FnAttr::Naked) ? sysv_ret_pieces(f->ty->base, irf->ret_pieces)
                                                                          : reg_ret_pieces(f->ty->base, irf->ret_pieces, 16);
@@ -767,7 +1294,7 @@ class Lowerer {
             irf->ret_align = u8(std::min<u32>(f->ty->base->align, 16));
             irf->sret_size = f->ty->base->size;
         }
-        if (f->body && !f->va && !f->dispatcher && (!f->runtime || (target_has_neon && f->tmpl_inst)))
+        if (!opts_.coff && f->body && !f->va && !f->dispatcher && (!f->runtime || (target_has_neon && f->tmpl_inst)))
             for (usize i = f->hidden; i < f->ty->params.size(); ++i) {
                 Type* p = f->ty->params[i];
                 SmallVec<Function::RetPiece, 2> ps;
@@ -837,7 +1364,9 @@ class Lowerer {
         sh_.node.push_back({f, irf, nullptr});
         refs_.nodes.push_back(index);
         slot.store(arena().make<LowerShared::Node>(LowerShared::Node{irf, index}), std::memory_order_release);
-        if (!f->body) return irf;
+        if (!f->body
+            || (opts_.coff && is_coff_external_crt(f))
+        ) return irf;
         sh_.created.push_back(f);
         if (TaskQueue* h = sh_.helpers.load(std::memory_order_relaxed)) {
             LoweredRefs* out = sh_.new_refs(f);
@@ -890,6 +1419,42 @@ class Lowerer {
             store_imm(Types::char_type, at, i64(i), i8(str[i]));
     }
     void ret_default() {
+#if defined(FTL_ABI_WIN64)
+        if (f_->win64_reg_ret && sret_slot_) {
+            Ty m = f_->win64_reg_ret_size == 1 ? Ty::I8
+                 : f_->win64_reg_ret_size == 2 ? Ty::I16
+                 : f_->win64_reg_ret_size == 4 ? Ty::I32
+                 : f_->win64_reg_ret_size == 8 ? Ty::I64
+                 : f_->win64_reg_ret_size == 16 ? Ty::V128 : Ty::V256;
+            Inst* ld = emit(Op::Load, f_->ret_ty, {sret_slot_});
+            ld->mem = m;
+            ld->mem_signed = false;
+            emit(Op::Ret, Ty::None, {ld});
+            return;
+        }
+        if ((f_->win64_sret || f_->win64_ctor_ret) && sret_slot_) {
+            emit(Op::Ret, Ty::None, {sret_slot_});
+            return;
+        }
+#else
+        if (opts_.coff && f_->sysv_ret.kind == 1 && sret_slot_) {
+            if (f_->sysv_ret.nwords == 0) {
+                emit(Op::Ret, Ty::None);
+            } else if (f_->sysv_ret.nwords == 1) {
+                Inst* w0 = sysv_load_word(sret_slot_, 0, f_->sysv_ret.bytes, f_->sysv_ret.wty[0]);
+                emit(Op::Ret, Ty::None, {w0});
+            } else {
+                Inst* w0 = sysv_load_word(sret_slot_, 0, min<u32>(8, f_->sysv_ret.bytes), f_->sysv_ret.wty[0]);
+                Inst* w1 = sysv_load_word(sret_slot_, 8, f_->sysv_ret.bytes > 8 ? f_->sysv_ret.bytes - 8 : 0, f_->sysv_ret.wty[1]);
+                emit(Op::Ret, Ty::None, {w0, w1});
+            }
+            return;
+        }
+        if (opts_.coff && f_->sysv_ret.kind == 2 && sret_slot_) {
+            emit(Op::Ret, Ty::None, {sret_slot_});
+            return;
+        }
+#endif
         if (f_->ret_ty == Ty::None) emit(Op::Ret, Ty::None);
         else emit(Op::Ret, Ty::None, {zero_of(f_->ret_ty)});
     }
@@ -930,13 +1495,14 @@ class Lowerer {
         to->preds.push_back(from);
     }
     void set_block(Block* b) { cur_ = b; }
-    Block* new_block() { Block* b = f_->new_block(); b->insts.reserve(16); return b; }
+    Block* new_block() { Block* b = f_->new_block(); b->scope = cur_scope_; b->insts.reserve(16); return b; }
 
     Inst* new_alloca(u32 size, u32 align) {
         Inst* a = f_->new_inst(Op::Alloca, ptr_ty);
         a->imm = size ? size : 1;
         a->set_align(align ? align : 1);
         entry_->insert_at(alloca_count_++, a);
+        if (cur_scope_ != 0 && cur_ && cur_ != entry_) f_->alloca_scopes.push_back({a, cur_scope_});
         return a;
     }
 
@@ -1140,6 +1706,116 @@ class Lowerer {
             default: return v;
         }
     }
+    static bool is_win64_narrow_int(const Type* t) {
+        return t && (t->kind == TypeKind::Bool || (t->is_integer() && t->size < 4));
+    }
+    Inst* win64_clean_narrow(Inst* v, const Type* t) {
+        if (!v || !is_win64_narrow_int(t) || v->ty != Ty::I32) return v;
+        switch (t->kind) {
+            case TypeKind::Bool:
+            case TypeKind::UChar: return emit(Op::ZExt8, Ty::I32, {v});
+            case TypeKind::Char: return emit(t->is_unsigned() ? Op::ZExt8 : Op::SExt8, Ty::I32, {v});
+            case TypeKind::Short: return emit(Op::SExt16, Ty::I32, {v});
+            case TypeKind::UShort: return emit(Op::ZExt16, Ty::I32, {v});
+            default: return v;
+        }
+    }
+#if !defined(FTL_ABI_WIN64)
+    Inst* sysv_load_word(Inst* base, u32 off, u32 len, Ty wty) {
+        Inst* p = off ? offset(base, off) : base;
+        if (wty == Ty::V128 || wty == Ty::V256 || wty == Ty::F64) {
+            Inst* ld = emit(Op::Load, wty, {p});
+            ld->mem = wty;
+            return ld;
+        }
+        if (wty == Ty::F32) {
+            Inst* ld = emit(Op::Load, Ty::F64, {p});
+            ld->mem = Ty::F32;
+            return emit(Op::FTrunc, Ty::F32, {ld});
+        }
+        if (len >= 8) {
+            Inst* ld = emit(Op::Load, Ty::I64, {p});
+            ld->mem = Ty::I64;
+            return ld;
+        }
+        if (len == 4) {
+            Inst* ld = emit(Op::Load, Ty::I32, {p});
+            ld->mem = Ty::I32;
+            return emit(Op::ZExt, Ty::I64, {ld});
+        }
+        if (len == 2) {
+            Inst* ld = emit(Op::Load, Ty::I32, {p});
+            ld->mem = Ty::I16;
+            return emit(Op::ZExt, Ty::I64, {ld});
+        }
+        if (len == 1) {
+            Inst* ld = emit(Op::Load, Ty::I32, {p});
+            ld->mem = Ty::I8;
+            return emit(Op::ZExt, Ty::I64, {ld});
+        }
+        Inst* acc = nullptr;
+        u32 cur = 0;
+        for (u32 c : {4u, 2u, 1u}) {
+            if (len - cur < c) continue;
+            Inst* cp = (off + cur) ? offset(base, off + cur) : base;
+            Inst* ld = emit(Op::Load, Ty::I32, {cp});
+            ld->mem = c == 4 ? Ty::I32 : c == 2 ? Ty::I16 : Ty::I8;
+            Inst* v = emit(Op::ZExt, Ty::I64, {ld});
+            if (cur) v = emit(Op::Shl, Ty::I64, {v, iconst(i64(cur * 8), Ty::I64)});
+            acc = acc ? emit(Op::Or, Ty::I64, {acc, v}) : v;
+            cur += c;
+        }
+        return acc ? acc : iconst(0, Ty::I64);
+    }
+
+    void sysv_store_word(Inst* base, u32 off, u32 len, Ty wty, Inst* val) {
+        Inst* p = off ? offset(base, off) : base;
+        if (wty == Ty::V128 || wty == Ty::V256 || wty == Ty::F64) {
+            Inst* st = emit(Op::Store, Ty::None, {p, val});
+            st->mem = wty;
+            return;
+        }
+        if (wty == Ty::F32) {
+            Inst* fv = val->ty == Ty::F32 ? emit(Op::FExt, Ty::F64, {val}) : val;
+            Inst* st = emit(Op::Store, Ty::None, {p, fv});
+            st->mem = Ty::F32;
+            return;
+        }
+        if (len >= 8) {
+            Inst* st = emit(Op::Store, Ty::None, {p, val});
+            st->mem = Ty::I64;
+            return;
+        }
+        if (len == 4) {
+            Inst* tv = val->ty == Ty::I64 ? emit(Op::Trunc, Ty::I32, {val}) : val;
+            Inst* st = emit(Op::Store, Ty::None, {p, tv});
+            st->mem = Ty::I32;
+            return;
+        }
+        if (len == 2) {
+            Inst* tv = val->ty == Ty::I64 ? emit(Op::Trunc, Ty::I32, {val}) : val;
+            Inst* st = emit(Op::Store, Ty::None, {p, tv});
+            st->mem = Ty::I16;
+            return;
+        }
+        if (len == 1) {
+            Inst* tv = val->ty == Ty::I64 ? emit(Op::Trunc, Ty::I32, {val}) : val;
+            Inst* st = emit(Op::Store, Ty::None, {p, tv});
+            st->mem = Ty::I8;
+            return;
+        }
+        u32 cur = 0;
+        for (u32 c : {4u, 2u, 1u}) {
+            if (len - cur < c) continue;
+            Inst* cp = (off + cur) ? offset(base, off + cur) : base;
+            Inst* sh = cur ? emit(Op::Shr, Ty::I64, {val, iconst(i64(cur * 8), Ty::I64)}) : val;
+            Inst* tv = sh->ty == Ty::I64 ? emit(Op::Trunc, Ty::I32, {sh}) : sh;
+            Inst* st = emit(Op::Store, Ty::None, {cp, tv});
+            st->mem = c == 4 ? Ty::I32 : c == 2 ? Ty::I16 : Ty::I8;
+            cur += c;
+        }
+    }
+#endif
 
     void lower_func(Func* src, Function* f) {
         f_ = f;
@@ -1172,23 +1848,100 @@ class Lowerer {
                 if (v->is_temp == Var::call_copy) [[unlikely]] slots_[v->id]->call_copy = true;
             }
         Vec<Inst*> args;
+        sret_slot_ = nullptr;
+#if !defined(FTL_ABI_WIN64)
+        i64 sysv_abi_idx = 0;
+#endif
         for (usize i = 0; i < src->params.size(); ++i) {
-            Inst* a = mark_narrow(emit(Op::Arg, abi_ty(src->params[i]->ty)), src->params[i]->ty);
-            a->imm = i64(i);
+            i64 param_abi_idx = -1;
+#if defined(FTL_ABI_WIN64)
+            if (f->win64_reg_ret && i == 0) {
+                sret_slot_ = new_alloca(src->ty->base->size, max<u32>(src->ty->base->align, 8));
+                args.push_back(sret_slot_);
+                continue;
+            }
+            i64 abi_idx = i64(f->win64_reg_ret ? i - 1 : i);
+            if (f->win64_this_sret) {
+                if (i == 0) abi_idx = 1;
+                else if (i == 1) abi_idx = 0;
+            }
+            Inst* a = emit(Op::Arg, abi_ty(src->params[i]->ty));
+            a->imm = abi_idx;
+            if (opts_.coff && is_win64_narrow_int(src->params[i]->ty)) a = win64_clean_narrow(a, src->params[i]->ty);
+            else mark_narrow(a, src->params[i]->ty);
+            if (opts_.coff && src->win64_this_adj && abi_idx == 0)
+                a = emit(Op::Sub, ptr_ty, {a, iconst(src->win64_this_adj, Ty::I64)});
+            if ((f->win64_sret || f->win64_ctor_ret) && i == 0) sret_slot_ = a;
+            bool is_win64_val = (i < 64 && (f->win64_val_params >> i & 1));
+            if (is_win64_val) {
+                const Type* vt = src->params[i]->ty->base;
+                Inst* tmp = new_alloca(vt->size, max<u32>(vt->align, 8));
+                Ty m = vt->size == 1 ? Ty::I8 : vt->size == 2 ? Ty::I16 : vt->size == 4 ? Ty::I32 : Ty::I64;
+                Inst* st = emit(Op::Store, Ty::None, {tmp, a});
+                st->mem = m;
+                a = tmp;
+            } else {
+                param_abi_idx = abi_idx;
+            }
             args.push_back(a);
-            if (src->params[i]->restrict_ptr) {
-                f->restrict_params.resize(src->params.size(), 0);
-                f->restrict_params[i] = 1;
-            }
-            if (const Type* t = src->params[i]->ty; t->kind == TypeKind::Ref && t->base && t->base->size) {
-                f->deref_params.resize(src->params.size(), 0);
-                f->deref_params[i] = t->base->size;
-            }
-            if (!prog_.param_extents.empty() && opts_.nonnull) [[unlikely]]
-                if (auto it = prog_.param_extents.find(src->params[i]); it != prog_.param_extents.end()) {
-                    f->deref_params.resize(src->params.size(), 0);
-                    f->deref_params[i] = it->second;
+#else
+            if (opts_.coff && !src->dispatcher) {
+                if (i == 0 && f->sysv_ret.kind == 1) {
+                    sret_slot_ = new_alloca(max<u32>(src->ty->base->size, 8), max<u32>(src->ty->base->align, 8));
+                    args.push_back(sret_slot_);
+                    continue;
                 }
+                if (i < f->sysv_params.size() && f->sysv_params[i].kind == 1) {
+                    const Function::SysvParam& sp = f->sysv_params[i];
+                    Inst* tmp = new_alloca(max<u32>(sp.bytes, 8), max<u32>(sp.align, 8));
+                    if (sp.nwords == 1) {
+                        Inst* w0 = emit(Op::Arg, sp.wty[0]);
+                        w0->imm = sysv_abi_idx++;
+                        sysv_store_word(tmp, 0, sp.bytes, sp.wty[0], w0);
+                    } else if (sp.nwords == 2) {
+                        Inst* w0 = emit(Op::Arg, sp.wty[0]);
+                        w0->imm = sysv_abi_idx++;
+                        Inst* w1 = emit(Op::Arg, sp.wty[1]);
+                        w1->imm = sysv_abi_idx++;
+                        sysv_store_word(tmp, 0, min<u32>(8, sp.bytes), sp.wty[0], w0);
+                        sysv_store_word(tmp, 8, sp.bytes > 8 ? sp.bytes - 8 : 0, sp.wty[1], w1);
+                    }
+                    args.push_back(tmp);
+                    continue;
+                }
+                Inst* a = emit(Op::Arg, abi_ty(src->params[i]->ty));
+                param_abi_idx = sysv_abi_idx;
+                a->imm = sysv_abi_idx++;
+                if (is_win64_narrow_int(src->params[i]->ty)) a = win64_clean_narrow(a, src->params[i]->ty);
+                else mark_narrow(a, src->params[i]->ty);
+                usize this_src_idx = f->sysv_ret.kind ? 1 : 0;
+                if (src->win64_this_adj && i == this_src_idx)
+                    a = emit(Op::Sub, ptr_ty, {a, iconst(src->win64_this_adj, Ty::I64)});
+                if (i == 0 && f->sysv_ret.kind == 2) sret_slot_ = a;
+                args.push_back(a);
+            } else {
+                Inst* a = mark_narrow(emit(Op::Arg, abi_ty(src->params[i]->ty)), src->params[i]->ty);
+                param_abi_idx = i64(i);
+                a->imm = i64(i);
+                args.push_back(a);
+            }
+#endif
+            if (param_abi_idx >= 0) {
+                usize pi = usize(param_abi_idx);
+                if (src->params[i]->restrict_ptr) {
+                    if (f->restrict_params.size() <= pi) f->restrict_params.resize(pi + 1, 0);
+                    f->restrict_params[pi] = 1;
+                }
+                if (const Type* t = src->params[i]->ty; t->kind == TypeKind::Ref && t->base && t->base->size) {
+                    if (f->deref_params.size() <= pi) f->deref_params.resize(pi + 1, 0);
+                    f->deref_params[pi] = t->base->size;
+                }
+                if (!prog_.param_extents.empty() && opts_.nonnull) [[unlikely]]
+                    if (auto it = prog_.param_extents.find(src->params[i]); it != prog_.param_extents.end()) {
+                        if (f->deref_params.size() <= pi) f->deref_params.resize(pi + 1, 0);
+                        f->deref_params[pi] = it->second;
+                    }
+            }
         }
         for (Inst*& a : args)
             if (a->ty == Ty::F32) a = emit(Op::FExt, Ty::F64, {a});
@@ -1228,7 +1981,7 @@ class Lowerer {
                 missing->second, "internal: label '{}' used but not defined",
                 String(interner().name(u32(missing->first))));
         if (!terminated()) {
-            if (f->ret_ty != Ty::None && src->constexpr_kind != 0 && !is_main(src)) {
+            if (f->ret_ty != Ty::None && src->ty->base->kind != TypeKind::Void && src->constexpr_kind != 0 && !is_main(src)) {
                 if (san(SanReturn)) ub_report(UbReturn, src->loc, nullptr, nullptr, nullptr);
                 emit(Op::Unreachable, Ty::None);
             } else {
@@ -1543,9 +2296,18 @@ class Lowerer {
             set_block(new_block());
         }
         switch (s->kind) {
-            case StmtKind::Block:
-                for (Stmt* c : s->clist()) stmt(c);
+            case StmtKind::Block: {
+                if (s->is_default) {
+                    u32 prev_scope = cur_scope_;
+                    cur_scope_ = f_->new_scope(prev_scope);
+                    if (cur_ && cur_->insts.empty() && cur_ != entry_) cur_->scope = cur_scope_;
+                    for (Stmt* c : s->clist()) stmt(c);
+                    cur_scope_ = prev_scope;
+                } else {
+                    for (Stmt* c : s->clist()) stmt(c);
+                }
                 break;
+            }
             case StmtKind::Empty: break;
             case StmtKind::Expr: value(s->expr); break;
             case StmtKind::Decl: decl(s); break;
@@ -1610,9 +2372,10 @@ class Lowerer {
                 case_marks_.push_back({s, b, f_->blocks.size(), s->likely < 0});
                 break;
             }
-            case StmtKind::Try: try_stmt(s); break;
+            case StmtKind::Try: f_->has_goto = true; try_stmt(s); break;
             case StmtKind::Goto:
                 saw_goto_ = true;
+                f_->has_goto = true;
                 if (s->expr) {
                     computed_goto(s);
                     break;
@@ -1846,6 +2609,8 @@ class Lowerer {
         Var* v = s->var;
         Expr* e = s->expr;
         Inst* slot = var_slot(v);
+        if (cur_scope_ != 0 && slot && slot->op == Op::Alloca && !v->alias && !v->at_ptr)
+            f_->alloca_scopes.push_back({slot, cur_scope_});
         if (usize(v->id) < decl_lowered_.size()) decl_lowered_[v->id] = 1;
         if (!e) {
             if (v->ty->needs_zero_init()) {
@@ -2037,6 +2802,13 @@ class Lowerer {
     }
 
     void zero_owning(Inst* addr, const Type* t) {
+#if defined(FTL_ABI_WIN64)
+        if (t->is_string()) {
+            zero_fill(addr, 24);
+            store(Types::long_type, offset(addr, 24), iconst(15, Ty::I64));
+            return;
+        }
+#endif
         if (!t->zero_parts()) return zero_fill(addr, t->size);
         for (const BaseSpec& b : t->sd->bases)
             if (b.ty->needs_zero_init()) zero_owning(offset(addr, b.offset), b.ty);
@@ -3026,6 +3798,11 @@ class Lowerer {
         if (stack_low()) stack_overflow(src_ ? src_->loc : e->loc);
         switch (e->kind) {
             case ExprKind::Int: {
+                if (opts_.coff && e->is_func_addr()) {
+                    Inst* fa = emit(Op::FuncAddr, ptr_ty);
+                    fa->callee = func_of(e->addr_fn);
+                    return fa;
+                }
                 Ty t = value_ty(e->ty);
                 if constexpr (target_ptr_size == 4)
                     if (e->ty->kind == TypeKind::Ptr) return iconst(i64(u32(e->ival)), Ty::I64);
@@ -3231,15 +4008,264 @@ class Lowerer {
                     return iconst(0, e->fn->ty->base->kind == TypeKind::Void ? Ty::I64 : abi_ty(e->fn->ty->base));
                 }
                 bool terminate = e->fn == prog_.throw_point && !handlers();
+#if defined(FTL_ABI_WIN64)
+                if (opts_.coff && e->fn->dispatcher && interner().name(e->fn->name).starts_with("__ftl_fnptr_call<")) {
+                    const Vec<Expr*>& args = e->cargs();
+                    bool is_mem_fn = e->fn->mem_fn_dispatcher;
+                    bool sret = e->fn->ty->base->is_aggregate();
+                    bool vec_ret = win64_msvc_vec_return(e->fn->ty->base);
+                    bool reg_ret = sret && (vec_ret || (!is_mem_fn && win64_msvc_reg_return(e->fn->ty->base)));
+                    Ty rty = vec_ret ? (e->fn->ty->base->size == 16 ? Ty::V128 : Ty::V256)
+                           : reg_ret ? (e->fn->ty->base->size <= 4 ? Ty::I32 : Ty::I64)
+                           : sret    ? Ty::I64
+                                     : abi_ty(e->fn->ty->base);
+                    Inst* c = f_->new_inst(Op::Call, rty);
+                    if (!is_win64_narrow_int(e->fn->ty->base)) mark_narrow(c, e->fn->ty->base);
+                    c->callee = e->fn->ty->variadic ? sh_.mod.indirect_va_callee : sh_.mod.indirect_callee;
+                    Inst* fp_val = nullptr;
+                    Inst* reg_ret_dst = nullptr;
+                    for (usize ai = 0; ai < args.size(); ++ai) {
+                        Inst* v = value(args[ai]);
+                        if (ai == e->fn->fp_id) { fp_val = v; continue; }
+                        if (reg_ret && ai == 0) { reg_ret_dst = v; continue; }
+                        if (ai < e->fn->ty->params.size() && win64_byval_in_reg(e->fn->ty->params[ai])) {
+                            u32 sz = e->fn->ty->params[ai]->base->size;
+                            Ty m = sz == 1 ? Ty::I8 : sz == 2 ? Ty::I16 : sz == 4 ? Ty::I32 : Ty::I64;
+                            Inst* ld = emit(Op::Load, Ty::I64, {v});
+                            ld->mem = m;
+                            ld->mem_signed = false;
+                            v = ld;
+                        } else if (ai < e->fn->ty->params.size() && abi_ty(e->fn->ty->params[ai]) == Ty::F32 && v->ty == Ty::F64) {
+                            v = to_f32(v);
+                        }
+                        c->ops.push_back(v);
+                    }
+                    if (sret && !reg_ret && is_mem_fn && c->ops.size() >= 2) swap(c->ops[0], c->ops[1]);
+                    c->ops.push_back(fp_val);
+                    c->block = cur_;
+                    cur_->insts.push_back(c);
+                    if (reg_ret && reg_ret_dst) {
+                        u32 sz = e->fn->ty->base->size;
+                        Ty m = sz == 1 ? Ty::I8 : sz == 2 ? Ty::I16 : sz == 4 ? Ty::I32
+                             : sz == 8 ? Ty::I64 : sz == 16 ? Ty::V128 : Ty::V256;
+                        Inst* st = emit(Op::Store, Ty::None, {reg_ret_dst, c});
+                        st->mem = m;
+                    }
+                    if (c->ty == Ty::F32) return emit(Op::FExt, Ty::F64, {c});
+                    return win64_clean_narrow(c, e->fn->ty->base);
+                }
+                if (opts_.coff && e->fn->dispatch_of() && e->fn->dispatch_of()->cls && e->fn->dispatch_of()->cls->sd
+                    && e->fn->dispatch_of()->vslot >= 0) {
+                    Func* vf = e->fn->dispatch_of();
+                    const Vec<Expr*>& args = e->cargs();
+                    bool sret = vf->ty->base->is_aggregate();
+                    bool is_dtor = (vf->method == S_dtor);
+                    bool vec_ret = !is_dtor && win64_msvc_vec_return(vf->ty->base);
+                    bool use_sret = sret && !vec_ret;
+                    usize this_idx = sret ? 1 : 0;
+                    Ty rty = vec_ret ? (vf->ty->base->size == 16 ? Ty::V128 : Ty::V256)
+                           : (sret || is_dtor) ? Ty::I64 : abi_ty(vf->ty->base);
+                    Vec<Inst*> vals;
+                    vals.reserve(args.size());
+                    for (usize ai = 0; ai < args.size(); ++ai) vals.push_back(value(args[ai]));
+                    Inst* this_val = vals[this_idx];
+                    u32 this_adj = vf->win64_this_adj;
+                    u32 vptr_off = this_adj ? (this_adj + vf->win64_vbase_cid_off) : vf->cls->sd->cid_offset;
+                    Inst* vptr_addr = vptr_off ? emit(Op::Add, ptr_ty, {this_val, iconst(vptr_off, Ty::I64)}) : this_val;
+                    Inst* vptr = emit(Op::Load, ptr_ty, {vptr_addr});
+                    vptr->mem = ptr_ty;
+                    Inst* call_this = this_adj ? emit(Op::Add, ptr_ty, {this_val, iconst(this_adj, Ty::I64)}) : this_val;
+                    i64 slot_off = i64(vf->vslot) * 8;
+                    Inst* slot_addr = slot_off ? emit(Op::Add, ptr_ty, {vptr, iconst(slot_off, Ty::I64)}) : vptr;
+                    Inst* fp_val = emit(Op::Load, ptr_ty, {slot_addr});
+                    fp_val->mem = ptr_ty;
+                    const Type* vret = is_dtor ? Types::void_type : vf->ty->base;
+                    Inst* c = f_->new_inst(Op::Call, rty);
+                    if (!is_win64_narrow_int(vret)) mark_narrow(c, vret);
+                    c->callee = vf->ty->variadic ? sh_.mod.indirect_va_callee : sh_.mod.indirect_callee;
+                    c->ops.push_back(call_this); // RCX = this (adjusted to defining base if secondary override)
+                    if (use_sret) c->ops.push_back(vals[0]); // RDX = sret (MSVC member fn uses sret except bare __m128/__m256)
+                    if (is_dtor) {
+                        c->ops.push_back(iconst(e->ival ? 1 : 0, Ty::I32)); // EDX = scalar deleting dtor flags
+                    } else {
+                        for (usize ai = this_idx + 1; ai < args.size(); ++ai) {
+                            Inst* v = vals[ai];
+                            if (ai < vf->ty->params.size() && win64_byval_in_reg(vf->ty->params[ai])) {
+                                u32 sz = vf->ty->params[ai]->base->size;
+                                Ty m = sz == 1 ? Ty::I8 : sz == 2 ? Ty::I16 : sz == 4 ? Ty::I32 : Ty::I64;
+                                Inst* ld = emit(Op::Load, Ty::I64, {v});
+                                ld->mem = m;
+                                ld->mem_signed = false;
+                                v = ld;
+                            } else if (ai < vf->ty->params.size() && abi_ty(vf->ty->params[ai]) == Ty::F32 && v->ty == Ty::F64) {
+                                v = to_f32(v);
+                            }
+                            c->ops.push_back(v);
+                        }
+                    }
+                    c->ops.push_back(fp_val);
+                    c->block = cur_;
+                    cur_->insts.push_back(c);
+                    if (vec_ret) {
+                        Inst* st = emit(Op::Store, Ty::None, {vals[0], c});
+                        st->mem = vf->ty->base->size == 16 ? Ty::V128 : Ty::V256;
+                    }
+                    if (c->ty == Ty::F32) return emit(Op::FExt, Ty::F64, {c});
+                    return win64_clean_narrow(c, vret);
+                }
+#else
+                if (opts_.coff && e->fn->dispatcher && interner().name(e->fn->name).starts_with("__ftl_fnptr_call<")) {
+                    const Vec<Expr*>& args = e->cargs();
+                    bool sret = e->fn->ty->base->is_aggregate();
+                    Function::SysvRet sr = sret ? sysv_classify_ret(e->fn->ty->base) : Function::SysvRet{};
+                    Ty rty = sr.kind == 1 ? (sr.nwords > 0 ? sr.wty[0] : Ty::None)
+                           : sr.kind == 2 ? Ty::I64
+                                          : abi_ty(e->fn->ty->base);
+                    Inst* c = f_->new_inst(Op::Call, rty);
+                    if (!is_win64_narrow_int(e->fn->ty->base)) mark_narrow(c, e->fn->ty->base);
+                    c->callee = e->fn->ty->variadic ? sh_.mod.indirect_va_callee : sh_.mod.indirect_callee;
+                    Inst* fp_val = nullptr;
+                    Inst* reg_ret_dst = nullptr;
+                    int gi = sr.kind == 2 ? 1 : 0, fi = 0;
+                    SmallVec<Function::SysvByVal, 2> cbv;
+                    for (usize ai = 0; ai < args.size(); ++ai) {
+                        Inst* v = value(args[ai]);
+                        if (ai == e->fn->fp_id) { fp_val = v; continue; }
+                        if (sret && ai == 0) {
+                            if (sr.kind == 1) { reg_ret_dst = v; continue; }
+                            c->ops.push_back(v);
+                            continue;
+                        }
+                        if (ai < e->fn->ty->params.size()) {
+                            Type* pt = e->fn->ty->params[ai];
+                            if (ai < e->fn->hidden) {
+                                c->ops.push_back(v);
+                                ++gi;
+                            } else {
+                                Function::SysvParam sp = sysv_classify_param(pt, gi, fi);
+                                if (sp.kind == 0) {
+                                    if (abi_ty(pt) == Ty::F32 && v->ty == Ty::F64) v = to_f32(v);
+                                    c->ops.push_back(v);
+                                } else if (sp.kind == 1) {
+                                    if (sp.nwords >= 1) c->ops.push_back(sysv_load_word(v, 0, min<u32>(8, sp.bytes), sp.wty[0]));
+                                    if (sp.nwords == 2) c->ops.push_back(sysv_load_word(v, 8, sp.bytes > 8 ? sp.bytes - 8 : 0, sp.wty[1]));
+                                } else {
+                                    cbv.push_back({u16(c->ops.size()), u16(sp.bytes), sp.align});
+                                    c->ops.push_back(v);
+                                }
+                            }
+                        } else {
+                            c->ops.push_back(v);
+                        }
+                    }
+                    c->ops.push_back(fp_val);
+                    if (!cbv.empty()) {
+                        Guard lock(sh_.mu);
+                        sh_.mod.call_byval[c] = std::move(cbv);
+                    }
+                    c->block = cur_;
+                    cur_->insts.push_back(c);
+                    if (sr.kind == 1 && reg_ret_dst) {
+                        if (sr.nwords == 1) {
+                            sysv_store_word(reg_ret_dst, 0, sr.bytes, sr.wty[0], c);
+                        } else if (sr.nwords == 2) {
+                            Inst* hi = emit(Op::CallHi, sr.wty[1], {c});
+                            f_->has_call_hi = true;
+                            sysv_store_word(reg_ret_dst, 0, min<u32>(8, sr.bytes), sr.wty[0], c);
+                            sysv_store_word(reg_ret_dst, 8, sr.bytes > 8 ? sr.bytes - 8 : 0, sr.wty[1], hi);
+                        }
+                    }
+                    if (c->ty == Ty::F32) return emit(Op::FExt, Ty::F64, {c});
+                    return win64_clean_narrow(c, e->fn->ty->base);
+                }
+                if (opts_.coff && e->fn->dispatch_of() && e->fn->dispatch_of()->cls && e->fn->dispatch_of()->cls->sd
+                    && e->fn->dispatch_of()->vslot >= 0) {
+                    Func* vf = e->fn->dispatch_of();
+                    const Vec<Expr*>& args = e->cargs();
+                    bool sret = vf->ty->base->is_aggregate();
+                    bool is_dtor = (vf->method == S_dtor);
+                    Function::SysvRet sr = (!is_dtor && sret) ? sysv_classify_ret(vf->ty->base) : Function::SysvRet{};
+                    usize this_idx = sret ? 1 : 0;
+                    Ty rty = is_dtor ? Ty::None
+                           : sr.kind == 1 ? (sr.nwords > 0 ? sr.wty[0] : Ty::None)
+                           : sr.kind == 2 ? Ty::I64
+                                          : abi_ty(vf->ty->base);
+                    Vec<Inst*> vals;
+                    vals.reserve(args.size());
+                    for (usize ai = 0; ai < args.size(); ++ai) vals.push_back(value(args[ai]));
+                    Inst* this_val = vals[this_idx];
+                    u32 this_adj = vf->win64_this_adj;
+                    u32 vptr_off = this_adj ? (this_adj + vf->win64_vbase_cid_off) : vf->cls->sd->cid_offset;
+                    Inst* vptr_addr = vptr_off ? emit(Op::Add, ptr_ty, {this_val, iconst(vptr_off, Ty::I64)}) : this_val;
+                    Inst* vptr = emit(Op::Load, ptr_ty, {vptr_addr});
+                    vptr->mem = ptr_ty;
+                    Inst* call_this = this_adj ? emit(Op::Add, ptr_ty, {this_val, iconst(this_adj, Ty::I64)}) : this_val;
+                    i64 slot_idx = i64(vf->vslot) + (is_dtor && e->ival ? 1 : 0);
+                    i64 slot_off = slot_idx * 8;
+                    Inst* slot_addr = slot_off ? emit(Op::Add, ptr_ty, {vptr, iconst(slot_off, Ty::I64)}) : vptr;
+                    Inst* fp_val = emit(Op::Load, ptr_ty, {slot_addr});
+                    fp_val->mem = ptr_ty;
+                    const Type* vret = is_dtor ? Types::void_type : vf->ty->base;
+                    Inst* c = f_->new_inst(Op::Call, rty);
+                    if (!is_win64_narrow_int(vret)) mark_narrow(c, vret);
+                    c->callee = vf->ty->variadic ? sh_.mod.indirect_va_callee : sh_.mod.indirect_callee;
+                    int gi = 0, fi = 0;
+                    if (sr.kind == 2) { c->ops.push_back(vals[0]); ++gi; }
+                    c->ops.push_back(call_this);
+                    ++gi;
+                    SmallVec<Function::SysvByVal, 2> cbv;
+                    if (!is_dtor) {
+                        for (usize ai = this_idx + 1; ai < args.size(); ++ai) {
+                            Inst* v = vals[ai];
+                            if (ai < vf->ty->params.size()) {
+                                Type* pt = vf->ty->params[ai];
+                                Function::SysvParam sp = sysv_classify_param(pt, gi, fi);
+                                if (sp.kind == 0) {
+                                    if (abi_ty(pt) == Ty::F32 && v->ty == Ty::F64) v = to_f32(v);
+                                    c->ops.push_back(v);
+                                } else if (sp.kind == 1) {
+                                    if (sp.nwords >= 1) c->ops.push_back(sysv_load_word(v, 0, min<u32>(8, sp.bytes), sp.wty[0]));
+                                    if (sp.nwords == 2) c->ops.push_back(sysv_load_word(v, 8, sp.bytes > 8 ? sp.bytes - 8 : 0, sp.wty[1]));
+                                } else {
+                                    cbv.push_back({u16(c->ops.size()), u16(sp.bytes), sp.align});
+                                    c->ops.push_back(v);
+                                }
+                            } else {
+                                c->ops.push_back(v);
+                            }
+                        }
+                    }
+                    c->ops.push_back(fp_val);
+                    if (!cbv.empty()) {
+                        Guard lock(sh_.mu);
+                        sh_.mod.call_byval[c] = std::move(cbv);
+                    }
+                    c->block = cur_;
+                    cur_->insts.push_back(c);
+                    if (sr.kind == 1) {
+                        if (sr.nwords == 1) {
+                            sysv_store_word(vals[0], 0, sr.bytes, sr.wty[0], c);
+                        } else if (sr.nwords == 2) {
+                            Inst* hi = emit(Op::CallHi, sr.wty[1], {c});
+                            f_->has_call_hi = true;
+                            sysv_store_word(vals[0], 0, min<u32>(8, sr.bytes), sr.wty[0], c);
+                            sysv_store_word(vals[0], 8, sr.bytes > 8 ? sr.bytes - 8 : 0, sr.wty[1], hi);
+                        }
+                    }
+                    if (c->ty == Ty::F32) return emit(Op::FExt, Ty::F64, {c});
+                    return win64_clean_narrow(c, vret);
+                }
+#endif
                 Function* callee = func_of(terminate ? prog_.uncaught : e->fn);
                 f_->calls_vec_alloc |= callee->vec_alloc;
-                Inst* c = mark_narrow(f_->new_inst(Op::Call, callee->ret_ty), e->fn->ty->base);
+                Inst* c = f_->new_inst(Op::Call, callee->ret_ty);
+                if (!(opts_.coff && is_win64_narrow_int(e->fn->ty->base))) mark_narrow(c, e->fn->ty->base);
                 if (e->bit_offset == Expr::musttail_call) [[unlikely]] mark_musttail(*f_, c, e->loc);
                 bool raw_call = callee->is_runtime && callee->name.starts_with("__ftl_fnptr_raw");
                 if (raw_call)
                     c->ty = e->ty->kind == TypeKind::Void ? Ty::None : abi_ty(e->ty);
                 bool checked = e->b && prog_.exc_active && e->fn->may_throw && handlers();
-                Inst *ret_dst = nullptr, *ret_tmp = nullptr;
+                Inst *ret_dst = nullptr, *ret_tmp = nullptr, *win64_reg_ret_dst = nullptr;
                 const Vec<Expr*>& args = e->cargs();
                 Vec<Inst*> early;
                 bool id_first = e->fn->dispatcher && e->fn->fp_id == e->fn->hidden;
@@ -3282,6 +4308,31 @@ class Lowerer {
                     Expr* a = args[ai];
                     Inst* v = early.empty() ? value(a) : early[ai];
                     if (atomic_word_struct(a->ty) && a->kind != ExprKind::Call) v = atomic_struct_copy(a->ty, v);
+#if defined(FTL_ABI_WIN64)
+                    if (callee->win64_reg_ret && ai == 0) {
+                        win64_reg_ret_dst = v;
+                        continue;
+                    }
+                    if (ai < 64 && (callee->win64_val_params >> ai & 1)) {
+                        u32 sz = e->fn->ty->params[ai]->base->size;
+                        Ty m = sz == 1 ? Ty::I8 : sz == 2 ? Ty::I16 : sz == 4 ? Ty::I32 : Ty::I64;
+                        Inst* ld = emit(Op::Load, Ty::I64, {v});
+                        ld->mem = m;
+                        ld->mem_signed = false;
+                        v = ld;
+                    }
+#else
+                    if (opts_.coff && callee->sysv_ret.kind == 1 && ai == 0) {
+                        win64_reg_ret_dst = v;
+                        continue;
+                    }
+                    if (opts_.coff && ai < callee->sysv_params.size() && callee->sysv_params[ai].kind == 1) {
+                        const Function::SysvParam& sp = callee->sysv_params[ai];
+                        if (sp.nwords >= 1) c->ops.push_back(sysv_load_word(v, 0, min<u32>(8, sp.bytes), sp.wty[0]));
+                        if (sp.nwords == 2) c->ops.push_back(sysv_load_word(v, 8, sp.bytes > 8 ? sp.bytes - 8 : 0, sp.wty[1]));
+                        continue;
+                    }
+#endif
                     usize k = c->ops.size();
                     if (k == 0 && checked && callee->reg_ret && !fresh_temporary(a)) {
                         ret_dst = v;
@@ -3294,6 +4345,17 @@ class Lowerer {
                     if (raw_call && k && v->ty == Ty::F64 && a->ty->is_float() && a->ty->size == 4) v = to_f32(v);
                     c->ops.push_back(v);
                 }
+#if defined(FTL_ABI_WIN64)
+                if (callee->win64_this_sret && c->ops.size() >= 2) swap(c->ops[0], c->ops[1]);
+                if (opts_.coff && e->fn->win64_this_adj && !c->ops.empty())
+                    c->ops[0] = emit(Op::Add, ptr_ty, {c->ops[0], iconst(e->fn->win64_this_adj, Ty::I64)});
+#else
+                if (opts_.coff && e->fn->win64_this_adj) {
+                    usize tidx = callee->sysv_ret.kind == 2 ? 1 : 0;
+                    if (tidx < c->ops.size())
+                        c->ops[tidx] = emit(Op::Add, ptr_ty, {c->ops[tidx], iconst(e->fn->win64_this_adj, Ty::I64)});
+                }
+#endif
                 for (usize k = c->ops.size(); e->fn->link && k < callee->params.size(); ++k)
                     c->ops.push_back(zero_of(callee->params[k]));
                 if constexpr (target_has_host_names)
@@ -3317,6 +4379,13 @@ class Lowerer {
                 }
                 c->block = cur_;
                 cur_->insts.push_back(c);
+#if !defined(FTL_ABI_WIN64)
+                Inst* sysv_hi = nullptr;
+                if (opts_.coff && win64_reg_ret_dst && callee->sysv_ret.kind == 1 && callee->sysv_ret.nwords == 2) {
+                    sysv_hi = emit(Op::CallHi, callee->sysv_ret.wty[1], {c});
+                    f_->has_call_hi = true;
+                }
+#endif
                 if (sj_slot) {
                     Inst* top = emit(Op::Load, Ty::I64, {sj_slot});
                     top->mem = Ty::I64;
@@ -3328,10 +4397,29 @@ class Lowerer {
                 if (checked)
                     exc_check(e->b, (e->fn->attrs & FnAttr::NoReturn) && !e->fn->is_virtual && !terminate);
                 if (ret_tmp) copy(ret_dst, ret_tmp, e->fn->ty->base);
+#if defined(FTL_ABI_WIN64)
+                if (win64_reg_ret_dst) {
+                    u32 sz = callee->win64_reg_ret_size;
+                    Ty m = sz == 1 ? Ty::I8 : sz == 2 ? Ty::I16 : sz == 4 ? Ty::I32
+                         : sz == 8 ? Ty::I64 : sz == 16 ? Ty::V128 : Ty::V256;
+                    Inst* st = emit(Op::Store, Ty::None, {win64_reg_ret_dst, c});
+                    st->mem = m;
+                }
+#else
+                if (opts_.coff && win64_reg_ret_dst && callee->sysv_ret.kind == 1) {
+                    if (callee->sysv_ret.nwords == 1) {
+                        sysv_store_word(win64_reg_ret_dst, 0, callee->sysv_ret.bytes, callee->sysv_ret.wty[0], c);
+                    } else if (callee->sysv_ret.nwords == 2) {
+                        sysv_store_word(win64_reg_ret_dst, 0, min<u32>(8, callee->sysv_ret.bytes), callee->sysv_ret.wty[0], c);
+                        sysv_store_word(win64_reg_ret_dst, 8, callee->sysv_ret.bytes > 8 ? callee->sysv_ret.bytes - 8 : 0, callee->sysv_ret.wty[1], sysv_hi);
+                    }
+                }
+#endif
                 if (c->ty == Ty::None && e->fn->link && e->fn->ty->base->kind != TypeKind::Void
                     && !e->fn->ty->base->is_aggregate())
                     return zero_of(abi_ty(e->fn->ty->base) == Ty::F32 ? Ty::F64 : abi_ty(e->fn->ty->base));
                 if (c->ty == Ty::F32) return emit(Op::FExt, Ty::F64, {c});
+                if (opts_.coff && is_win64_narrow_int(e->fn->ty->base)) return win64_clean_narrow(c, e->fn->ty->base);
                 return c;
             }
             case ExprKind::Syscall: {

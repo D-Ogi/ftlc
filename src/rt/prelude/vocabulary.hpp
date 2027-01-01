@@ -1399,6 +1399,229 @@ template <class T> reference_wrapper<const T> cref(const T& t) { return referenc
 template <class T> void ref(const T&&) = delete;
 template <class T> void cref(const T&&) = delete;
 template <class T> reference_wrapper<const T> cref(reference_wrapper<T> t) { return reference_wrapper<const T>(t.get()); }
+//@section functional future
+#if defined(_WIN64)
+template <class _Fty> class function;
+
+template <class _Rx, class... _Types>
+class __ftl_msvc_func_base {
+ public:
+  virtual __ftl_msvc_func_base* _Copy(void*) const = 0;
+  virtual __ftl_msvc_func_base* _Move(void*) noexcept = 0;
+  virtual _Rx _Do_call(_Types&&...) = 0;
+  virtual const type_info& _Target_type() const noexcept = 0;
+  virtual void _Delete_this(bool) noexcept = 0;
+  virtual const void* _Get() const noexcept = 0;
+};
+
+template <class _Impl>
+inline constexpr bool __ftl_msvc_is_large = sizeof(_Impl) > (7 * sizeof(void*))
+    || alignof(_Impl) > 8
+    || !_Impl::__nothrow_move;
+
+template <class _Tx>
+inline bool __ftl_msvc_test_callable(const _Tx&) noexcept { return true; }
+template <class _Tx>
+inline bool __ftl_msvc_test_callable(_Tx* const& _P) noexcept { return _P != nullptr; }
+template <class _Tx, class _Cls>
+inline bool __ftl_msvc_test_callable(_Tx _Cls::* const& _Pm) noexcept { return _Pm != nullptr; }
+
+template <class _Callable, class _Rx, class... _Types>
+class __ftl_msvc_func_impl final : public __ftl_msvc_func_base<_Rx, _Types...> {
+ public:
+  using _Mybase = __ftl_msvc_func_base<_Rx, _Types...>;
+  static constexpr bool __nothrow_move = is_nothrow_move_constructible_v<_Callable>;
+
+  template <class _Other>
+  explicit __ftl_msvc_func_impl(_Other&& _Val) : _Callee(static_cast<_Other&&>(_Val)) {}
+
+  _Mybase* _Copy(void* _Where) const override {
+    if constexpr (!is_copy_constructible_v<_Callable>) {
+      abort();
+      return nullptr;
+    } else if constexpr (__ftl_msvc_is_large<__ftl_msvc_func_impl>) {
+      void* _Mem = ::operator new(sizeof(__ftl_msvc_func_impl));
+      return ::new (_Mem) __ftl_msvc_func_impl(_Callee);
+    } else {
+      return ::new (_Where) __ftl_msvc_func_impl(_Callee);
+    }
+  }
+
+  _Mybase* _Move(void* _Where) noexcept override {
+    if constexpr (__ftl_msvc_is_large<__ftl_msvc_func_impl>) {
+      return nullptr;
+    } else {
+      return ::new (_Where) __ftl_msvc_func_impl(static_cast<_Callable&&>(_Callee));
+    }
+  }
+
+  _Rx _Do_call(_Types&&... _Args) override {
+    if constexpr (is_void_v<_Rx>) {
+      (void)invoke(_Callee, static_cast<_Types&&>(_Args)...);
+    } else {
+      return invoke(_Callee, static_cast<_Types&&>(_Args)...);
+    }
+  }
+
+  const type_info& _Target_type() const noexcept override {
+    abort();
+    return *(const type_info*)nullptr;
+  }
+
+  void _Delete_this(bool _Dealloc) noexcept override {
+    this->~__ftl_msvc_func_impl();
+    if (_Dealloc) ::operator delete(this);
+  }
+
+  const void* _Get() const noexcept override {
+    return addressof(_Callee);
+  }
+
+  _Callable _Callee;
+};
+
+template <class _Ret, class... _Types>
+class __ftl_msvc_func_class {
+ public:
+  using result_type = _Ret;
+  using _Ptrt = __ftl_msvc_func_base<_Ret, _Types...>;
+
+  template <class _Fx, class _Fn>
+  static constexpr bool __callable_ok = !is_same_v<remove_cvref_t<_Fx>, _Fn>
+      && is_invocable_r_v<_Ret, decay_t<_Fx>&, _Types...>;
+
+  __ftl_msvc_func_class() noexcept { _Set(nullptr); }
+  ~__ftl_msvc_func_class() noexcept { _Tidy(); }
+
+  _Ret operator()(_Types... _Args) const {
+    if (_Empty()) abort();
+    return _Getimpl()->_Do_call(static_cast<_Types&&>(_Args)...);
+  }
+
+  explicit operator bool() const noexcept { return !_Empty(); }
+
+ protected:
+  bool _Empty() const noexcept { return _Getimpl() == nullptr; }
+  bool _Local() const noexcept { return _Getimpl() == static_cast<const void*>(&_Mystorage); }
+  _Ptrt* _Getimpl() const noexcept { return _Mystorage._Ptrs[7]; }
+  void _Set(_Ptrt* _P) noexcept { _Mystorage._Ptrs[7] = _P; }
+
+  void _Tidy() noexcept {
+    if (!_Empty()) {
+      _Getimpl()->_Delete_this(!_Local());
+      _Set(nullptr);
+    }
+  }
+
+  void _Reset_copy(const __ftl_msvc_func_class& _Right) {
+    if (!_Right._Empty()) _Set(_Right._Getimpl()->_Copy(&_Mystorage));
+  }
+
+  void _Reset_move(__ftl_msvc_func_class&& _Right) noexcept {
+    if (!_Right._Empty()) {
+      if (_Right._Local()) {
+        _Set(_Right._Getimpl()->_Move(&_Mystorage));
+        _Right._Tidy();
+      } else {
+        _Set(_Right._Getimpl());
+        _Right._Set(nullptr);
+      }
+    }
+  }
+
+  template <class _Fx>
+  void _Reset(_Fx&& _Val) {
+    if (!__ftl_msvc_test_callable(_Val)) return;
+    using _Impl = __ftl_msvc_func_impl<decay_t<_Fx>, _Ret, _Types...>;
+    if constexpr (__ftl_msvc_is_large<_Impl>) {
+      void* _Mem = ::operator new(sizeof(_Impl));
+      _Set(::new (_Mem) _Impl(static_cast<_Fx&&>(_Val)));
+    } else {
+      _Set(::new (static_cast<void*>(&_Mystorage)) _Impl(static_cast<_Fx&&>(_Val)));
+    }
+  }
+
+  void _Swap(__ftl_msvc_func_class& _Right) noexcept {
+    if (!_Local() && !_Right._Local()) {
+      _Ptrt* _Tmp = _Getimpl();
+      _Set(_Right._Getimpl());
+      _Right._Set(_Tmp);
+    } else {
+      __ftl_msvc_func_class _Tmp;
+      _Tmp._Reset_move(static_cast<__ftl_msvc_func_class&&>(*this));
+      _Reset_move(static_cast<__ftl_msvc_func_class&&>(_Right));
+      _Right._Reset_move(static_cast<__ftl_msvc_func_class&&>(_Tmp));
+    }
+  }
+
+ private:
+  union _Storage {
+    double _Dummy1;
+    char _Dummy2[7 * sizeof(void*)];
+    _Ptrt* _Ptrs[8];
+  };
+  _Storage _Mystorage;
+};
+
+template <class _Fty> struct __ftl_msvc_get_func;
+template <class _Ret, class... _Types>
+struct __ftl_msvc_get_func<_Ret(_Types...)> {
+  using type = __ftl_msvc_func_class<_Ret, _Types...>;
+};
+
+template <class _Fty> class function;
+template <class _Ret, class... _Types>
+class function<_Ret(_Types...)> : public __ftl_msvc_func_class<_Ret, _Types...> {
+  using _Mybase = __ftl_msvc_func_class<_Ret, _Types...>;
+ public:
+  function() noexcept {}
+  function(nullptr_t) noexcept {}
+  function(const function& _Right) { this->_Reset_copy(_Right); }
+  function(function&& _Right) noexcept { this->_Reset_move(static_cast<function&&>(_Right)); }
+  template <class _Fx>
+    requires(_Mybase::template __callable_ok<_Fx, function>)
+  function(_Fx&& _Val) {
+    this->_Reset(static_cast<_Fx&&>(_Val));
+  }
+  function& operator=(const function& _Right) {
+    if (this != &_Right) function(_Right).swap(*this);
+    return *this;
+  }
+  function& operator=(function&& _Right) noexcept {
+    if (this != &_Right) {
+      this->_Tidy();
+      this->_Reset_move(static_cast<function&&>(_Right));
+    }
+    return *this;
+  }
+  function& operator=(nullptr_t) noexcept {
+    this->_Tidy();
+    return *this;
+  }
+  template <class _Fx>
+    requires(_Mybase::template __callable_ok<_Fx, function>)
+  function& operator=(_Fx&& _Val) {
+    function(static_cast<_Fx&&>(_Val)).swap(*this);
+    return *this;
+  }
+  void swap(function& _Right) noexcept { this->_Swap(_Right); }
+};
+
+template <class _Fty>
+inline bool __ftl_msvc_test_callable(const function<_Fty>& _Fn) noexcept { return (bool)_Fn; }
+template <class _Fty>
+inline bool operator==(const function<_Fty>& _Fn, nullptr_t) noexcept { return !_Fn; }
+template <class _Fty>
+inline bool operator==(nullptr_t, const function<_Fty>& _Fn) noexcept { return !_Fn; }
+template <class _Fty>
+inline bool operator!=(const function<_Fty>& _Fn, nullptr_t) noexcept { return (bool)_Fn; }
+template <class _Fty>
+inline bool operator!=(nullptr_t, const function<_Fty>& _Fn) noexcept { return (bool)_Fn; }
+template <class _Fty>
+inline void swap(function<_Fty>& _A, function<_Fty>& _B) noexcept { _A.swap(_B); }
+template <class _R, class... _A>
+function(_R(*)(_A...)) -> function<_R(_A...)>;
+#endif
 //@section functional
 template <class R, class F, class... A> requires is_invocable_r_v<R, F, A...>
 constexpr R invoke_r(F&& f, A&&... a) noexcept(is_nothrow_invocable_r_v<R, F, A...>) {
@@ -1529,6 +1752,7 @@ template <class T> class __ftl_propagate_const {
     using std::swap;
     swap(__t, o.__t);
   }
+  friend constexpr void swap(__ftl_propagate_const& a, __ftl_propagate_const& b) noexcept(is_nothrow_swappable_v<T>) { a.swap(b); }
   constexpr T& __u() { return __t; }
   constexpr const T& __u() const { return __t; }
 };
@@ -1554,10 +1778,10 @@ __FTL_PC_CMP(>)
 __FTL_PC_CMP(<=)
 __FTL_PC_CMP(>=)
 #undef __FTL_PC_CMP
-template <class T> constexpr void swap(__ftl_propagate_const<T>& a, __ftl_propagate_const<T>& b) noexcept(is_nothrow_swappable_v<T>) { a.swap(b); }
 namespace experimental {
 inline namespace fundamentals_v2 {
 template <class T> using propagate_const = __ftl_propagate_const<T>;
+template <class T> constexpr void swap(propagate_const<T>& a, propagate_const<T>& b) noexcept(is_nothrow_swappable_v<T>) { a.swap(b); }
 using ::get_underlying;
 }
 }

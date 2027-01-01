@@ -24,7 +24,7 @@ Type* Parser::floatn_type(u32 sym) {
         case S__Float32x: return float32x_type;
         case S__Float64x: return x87_ld() ? ld_type() : ldouble_type;
         case S__Float128: case S___float128: return sf_type(S___ftl_f128);
-        case S__Float16: return sf_type(S___ftl_f16);
+        case S__Float16: case S___fp16: return sf_type(S___ftl_f16);
         case S___bf16: return sf_type(S___ftl_bf16);
         default: return nullptr;
     }
@@ -461,7 +461,8 @@ Type* Parser::bitint_common(Type* a, Type* b) {
     if (rank(u) >= rank(s)) return u;
     if (int_width(s) > int_width(u)) return s;
     if (s->bitw) return bitint_type(s->bitw, true);
-    return is_i128(s) ? int128_type(true) : s->size == 8 ? (s->alt ? ullong_type : ulong_type) : uint_type;
+    return is_i128(s) ? int128_type(true) : s->size == 8 ? (s->alt ? ullong_type : ulong_type)
+        : s->alt == 3 ? c_ulong_type : uint_type;
 }
 
 Expr* Parser::reinterpret128(Expr* e, Type* t) {
@@ -1216,6 +1217,15 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
 }
 
 Expr* Parser::scalar_cast(Expr* e, Type* to) {
+    if (lex_options.coff && e->is_func_addr()) {
+        if (to->kind == TypeKind::Ptr) {
+            Expr* r = int_lit(e->ival, to, e->loc);
+            r->bit_offset = Expr::func_addr_tag;
+            r->addr_fn = e->addr_fn;
+            return r;
+        }
+        return un(ExprKind::Cast, to, e);
+    }
     if (e->kind == ExprKind::Int && to->is_integer() && !(e->ty->is_ptr() && e->ty->base->kind == TypeKind::Func))
         return int_lit(wrap_int(e->ival, to), to, e->loc);
     if (e->kind == ExprKind::Int && to->kind == TypeKind::Ptr) return int_lit(e->ival, to, e->loc);
@@ -1268,7 +1278,7 @@ Type* Parser::promote(Type* t) {
     if (t->is_integer() && t->size < 4) return int_type;
     if (t->chr) return t->kind == TypeKind::UInt ? uint_type : int_type;
     if (t->is_enum)
-        for (Type* c : {int_type, uint_type, long_type, ulong_type, llong_type, ullong_type})
+        for (Type* c : {int_type, uint_type, c_long_type, c_ulong_type, long_type, ulong_type, llong_type, ullong_type})
             if (c->kind == t->kind && c->alt == t->alt) return c;
     return t;
 }
@@ -1300,6 +1310,10 @@ Type* Parser::arith_conv(Type* a, Type* b) {
     if (a->size != b->size) return a->size > b->size ? a : b;
     if (a->alt != b->alt && a->size == 8)
         return a->is_unsigned() || b->is_unsigned() ? ullong_type : llong_type;
+#if defined(FTL_ABI_WIN64)
+    if (a->alt != b->alt && a->size == 4 && (a->alt == 3 || b->alt == 3))
+        return a->is_unsigned() || b->is_unsigned() ? c_ulong_type : c_long_type;
+#endif
     return a->is_unsigned() ? a : b;
 }
 
@@ -1437,11 +1451,29 @@ Expr* Parser::convert_arg(Expr* e, Type* to) {
                     if (to->copy_in && (!cxx() || (trivially_copyable(base) && !elem_needs_dtor(base))))
                         t->is_temp = Var::call_copy;
                 }
+#if defined(FTL_ABI_WIN64)
+                if (!(to->copy_in && cxx())) temp_dtor(t);
+#else
                 temp_dtor(t);
+#endif
                 return comma(init, addr_of(var_ref(t, e->loc)));
             }
-            if (!e->is_lvalue() && (to->copy_in || !designates_lvalue(e)))
-                return upcast(addr_of(materialize(e)), base, true);
+            if (!e->is_lvalue() && (to->copy_in || !designates_lvalue(e))) {
+                Expr* m = materialize(e);
+#if defined(FTL_ABI_WIN64)
+                if (to->copy_in && cxx()) {
+                    Expr* last = comma_last(m);
+                    if (last->kind == ExprKind::Var && last->var && last->var->is_temp) last->var->no_dtor = 1;
+                }
+#endif
+                return upcast(addr_of(m), base, true);
+            }
+#if defined(FTL_ABI_WIN64)
+            if (to->copy_in && cxx()) {
+                Expr* last = comma_last(e);
+                if (last->kind == ExprKind::Var && last->var && last->var->is_temp) last->var->no_dtor = 1;
+            }
+#endif
             return upcast(to->copy_in ? addr_of(e) : ref_bind_addr(e, to), base, true);
         }
         if (base->is_owning()) check_owning_init(base, e, to->copy_in ? OwnInit::Param : OwnInit::Ref, to);
@@ -1450,10 +1482,23 @@ Expr* Parser::convert_arg(Expr* e, Type* to) {
         if ((to->copy_in && lvalue_operand(e)) || (base->is_owning() && (base->is_vector() ? !e->ty->is_vector() : !e->ty->is_string()))) {
             Var* t = new_temp(base, e->loc);
             Expr* init = copy_owning(var_ref(t, e->loc), e, e->loc, true);
+#if defined(FTL_ABI_WIN64)
+            if (!(to->copy_in && cxx())) temp_dtor(t);
+#else
             temp_dtor(t);
+#endif
             return comma(init, addr_of(var_ref(t, e->loc)));
         }
-        if (base->is_aggregate() && !e->is_lvalue()) return addr_of(materialize(e));
+        if (base->is_aggregate() && !e->is_lvalue()) {
+            Expr* m = materialize(e);
+#if defined(FTL_ABI_WIN64)
+            if (to->copy_in && cxx()) {
+                Expr* last = comma_last(m);
+                if (last->kind == ExprKind::Var && last->var && last->var->is_temp) last->var->no_dtor = 1;
+            }
+#endif
+            return addr_of(m);
+        }
         if (cxx() && !to->copy_in && !e->is_lvalue() && base->is_scalar() && same_type(e->ty, base)
             && designates_lvalue(e))
             return addr_of(e);
@@ -1501,7 +1546,7 @@ Var* Parser::folded_object(Expr* e) {
     Var* v = e->kind == ExprKind::Int ? e->var : nullptr;
     if (!cxx() || !v || !v->const_init || v->is_temp || !same_type(Types::unqual(e->ty), Types::unqual(v->ty)))
         return nullptr;
-    if (v->global) return v->has_init ? v : nullptr;
+    if (v->global) return (v->has_init && !v->undefined) ? v : nullptr;
     if (fn_ && contains(fn_->locals, v)) return v;
     return fn_ && !lambdas_.empty() && fn_ == lambdas_.back()->fn && can_capture(v, lambdas_.size() - 1) ? v : nullptr;
 }

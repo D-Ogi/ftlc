@@ -4,6 +4,46 @@
 //@section filesystem
 namespace filesystem {
 using __str = string;
+inline bool __is_sep(char c) noexcept {
+#ifdef _WIN32
+  return c == '/' || c == '\\';
+#else
+  return c == '/';
+#endif
+}
+inline unsigned long __root_name_len(const __str& s) noexcept {
+#ifdef _WIN32
+  if (s.size() >= 2 && s[1] == ':' && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z'))) return 2;
+  if (s.size() >= 3 && __is_sep(s[0]) && __is_sep(s[1]) && !__is_sep(s[2])) {
+    unsigned long i = 2;
+    while (i < s.size() && !__is_sep(s[i])) ++i;
+    return i;
+  }
+#else
+  (void)s;
+#endif
+  return 0;
+}
+inline unsigned long __find_sep(const __str& s, unsigned long pos = 0) noexcept {
+  for (unsigned long i = pos; i < s.size(); ++i)
+    if (__is_sep(s[i])) return i;
+  return __str::npos;
+}
+inline unsigned long __find_not_sep(const __str& s, unsigned long pos = 0) noexcept {
+  for (unsigned long i = pos; i < s.size(); ++i)
+    if (!__is_sep(s[i])) return i;
+  return __str::npos;
+}
+inline unsigned long __rfind_sep(const __str& s, unsigned long min_pos = 0) noexcept {
+  for (unsigned long i = s.size(); i > min_pos; --i)
+    if (__is_sep(s[i - 1])) return i - 1;
+  return __str::npos;
+}
+inline unsigned long __rfind_not_sep(const __str& s, unsigned long before) noexcept {
+  for (unsigned long i = before; i > 0; --i)
+    if (!__is_sep(s[i - 1])) return i - 1;
+  return __str::npos;
+}
 template <class P> struct __path_iter {
   using iterator_category = bidirectional_iterator_tag;
   using value_type = P;
@@ -17,9 +57,9 @@ template <class P> struct __path_iter {
     __b = b;
     const auto& s = __p->__s;
     if (b == (unsigned long)-1 || b == s.size()) __e.__s.clear();
-    else if (s[b] == '/') __e.__s.assign(s.data(), s.find_first_not_of('/') == s.npos ? s.size() : 1);
+    else if (__is_sep(s[b])) __e.__s.assign(s.data() + b, __find_not_sep(s, b) == s.npos ? s.size() - b : 1);
     else {
-      unsigned long e = s.find('/', b);
+      unsigned long e = __find_sep(s, b);
       __e.__s.assign(s.data() + b, (e == s.npos ? s.size() : e) - b);
     }
   }
@@ -29,8 +69,8 @@ template <class P> struct __path_iter {
     const auto& s = __p->__s;
     unsigned long n = (unsigned long)-1, e;
     if (__b == s.size()) {
-    } else if (s[__b] == '/') n = s.find_first_not_of('/');
-    else if ((e = s.find('/', __b)) != s.npos) n = s.find_first_not_of('/', e), n = n == s.npos ? s.size() : n;
+    } else if (__is_sep(s[__b])) n = __find_not_sep(s, __b);
+    else if ((e = __find_sep(s, __b)) != s.npos) n = __find_not_sep(s, e), n = n == s.npos ? s.size() : n;
     __set(n);
     return *this;
   }
@@ -41,10 +81,10 @@ template <class P> struct __path_iter {
   }
   __path_iter& operator--() {
     const auto& s = __p->__s;
-    bool slashes = s.find_first_not_of('/') == s.npos;
-    if (__b == (unsigned long)-1 && !slashes && s.back() == '/') return __set(s.size()), *this;
-    unsigned long k = __b != (unsigned long)-1 ? s.find_last_not_of('/', __b - 1) : slashes ? s.npos : s.size() - 1;
-    unsigned long r = k == s.npos ? s.npos : s.rfind('/', k);
+    bool slashes = __find_not_sep(s, 0) == s.npos;
+    if (__b == (unsigned long)-1 && !slashes && __is_sep(s.back())) return __set(s.size()), *this;
+    unsigned long k = __b != (unsigned long)-1 ? __rfind_not_sep(s, __b) : slashes ? s.npos : s.size() - 1;
+    unsigned long r = k == s.npos ? s.npos : __rfind_sep(__str(s.data(), k + 1), 0);
     __set(r == s.npos ? 0 : r + 1);
     return *this;
   }
@@ -70,7 +110,11 @@ class path {
   __str __s;
   using value_type = char;
   using string_type = __str;
+#ifdef _WIN32
+  static constexpr char preferred_separator = '\\';
+#else
   static constexpr char preferred_separator = '/';
+#endif
   enum format : unsigned char { native_format, generic_format, auto_format };
   path() noexcept {}
   path(const __str& s, format = auto_format) : __s(s) {}
@@ -129,10 +173,16 @@ class path {
   const char* c_str() const noexcept { return __s.c_str(); }
   __str string() const { return __s; }
   __str generic_string() const {
+#ifdef _WIN32
+    if (__s.find('\\') == __str::npos && __s.find("//") == __str::npos) return __s;
+#else
     if (__s.find("//") == __str::npos) return __s;
+#endif
     __str r;
-    for (char c : __s)
-      if (c != '/' || r.empty() || r.back() != '/') r += c;
+    for (char c : __s) {
+      char g = __is_sep(c) ? '/' : c;
+      if (g != '/' || r.empty() || r.back() != '/') r += g;
+    }
     return r;
   }
   basic_string<char8_t> u8string() const { return basic_string<char8_t>((const char8_t*)__s.data(), __s.size()); }
@@ -140,31 +190,56 @@ class path {
   operator __str() const { return __s; }
   bool empty() const { return __s.empty(); }
   void clear() { __s.clear(); }
-  bool is_absolute() const { return !__s.empty() && __s[0] == '/'; }
+  bool has_root_name() const { return __root_name_len(__s) > 0; }
+  path root_name() const {
+    unsigned long rn = __root_name_len(__s);
+    return rn ? path(__s.substr(0, rn)) : path();
+  }
+  bool has_root_directory() const {
+    unsigned long rn = __root_name_len(__s);
+    return rn < __s.size() && __is_sep(__s[rn]);
+  }
+  path root_directory() const {
+    unsigned long rn = __root_name_len(__s);
+    return (rn < __s.size() && __is_sep(__s[rn])) ? path(__str(1, __s[rn])) : path();
+  }
+  path root_path() const {
+    unsigned long rn = __root_name_len(__s);
+    if (rn < __s.size() && __is_sep(__s[rn])) return path(__s.substr(0, rn + 1));
+    return rn ? path(__s.substr(0, rn)) : path();
+  }
+  bool has_root_path() const { return has_root_name() || has_root_directory(); }
+  bool is_absolute() const {
+#ifdef _WIN32
+    return has_root_name() && has_root_directory();
+#else
+    return has_root_directory();
+#endif
+  }
   bool is_relative() const { return !is_absolute(); }
-  bool has_root_directory() const { return is_absolute(); }
-  path root_directory() const { return is_absolute() ? path("/") : path(); }
-  path root_name() const { return path(); }
-  path root_path() const { return root_directory(); }
-  bool has_root_path() const { return is_absolute(); }
-  bool has_root_name() const { return false; }
-  bool has_relative_path() const { return __s.find_first_not_of('/') != __str::npos; }
+  bool has_relative_path() const { return __find_not_sep(__s, __root_name_len(__s)) != __str::npos; }
   bool has_stem() const { return has_filename(); }
   path filename() const {
-    unsigned long k = __s.rfind('/');
-    return k == __str::npos ? path(__s) : path(__s.substr(k + 1));
+    unsigned long rn = __root_name_len(__s);
+    unsigned long k = __rfind_sep(__s, rn);
+    if (k != __str::npos) return path(__s.substr(k + 1));
+    return rn ? path(__s.substr(rn)) : path(__s);
   }
-  bool has_filename() const { return !__s.empty() && __s.back() != '/'; }
+  bool has_filename() const { return __s.size() > __root_name_len(__s) && !__is_sep(__s.back()); }
   path parent_path() const {
-    unsigned long k = __s.rfind('/');
-    if (k == __str::npos) return path();
-    if (__s.find_first_not_of('/') == __str::npos) return *this;
+    unsigned long rn = __root_name_len(__s);
+    unsigned long k = __rfind_sep(__s, rn);
+    if (k == __str::npos) return (rn > 0 && __s.size() > rn) ? path(__s.substr(0, rn)) : path();
+    if (__find_not_sep(__s, rn) == __str::npos) return *this;
     unsigned long e = k;
-    while (e > 0 && __s[e - 1] == '/') --e;
-    if (e == 0) return path("/");
+    while (e > rn && __is_sep(__s[e - 1])) --e;
+    if (e == rn) return path(__s.substr(0, rn + 1));
     return path(__s.substr(0, e));
   }
-  bool has_parent_path() const { return __s.find('/') != __str::npos; }
+  bool has_parent_path() const {
+    unsigned long rn = __root_name_len(__s);
+    return __find_sep(__s, rn) != __str::npos || (rn > 0 && __s.size() > rn);
+  }
   path stem() const {
     __str f = filename().__s;
     if (f == "." || f == "..") return path(f);
@@ -178,22 +253,30 @@ class path {
     return d == __str::npos || d == 0 ? path() : path(f.substr(d));
   }
   bool has_extension() const {
+    unsigned long rn = __root_name_len(__s);
+    unsigned long k = __rfind_sep(__s, rn);
+    unsigned long b = k != __str::npos ? k + 1 : rn;
     unsigned long d = __s.rfind('.');
-    return d != __str::npos && d && __s[d - 1] != '/' && __s.find('/', d) == __str::npos
-           && !(d + 1 == __s.size() && __s[d - 1] == '.' && (d == 1 || __s[d - 2] == '/'));
+    return d != __str::npos && d > b
+           && !(d + 1 == __s.size() && d == b + 1 && __s[b] == '.');
   }
   path relative_path() const {
-    unsigned long k = 0;
-    while (k < __s.size() && __s[k] == '/') ++k;
+    unsigned long k = __root_name_len(__s);
+    while (k < __s.size() && __is_sep(__s[k])) ++k;
     return path(__s.substr(k));
   }
   path& operator/=(const path& p) {
-    if (p.is_absolute()) {
+    if (p.is_absolute() || (p.has_root_name() && p.root_name().__s != root_name().__s)) {
       __s = p.__s;
       return *this;
     }
-    if (!__s.empty() && __s.back() != '/') __s += '/';
-    __s += p.__s;
+    if (p.has_root_directory()) {
+      __s = root_name().__s + p.relative_path().__s;
+      if (!p.__s.empty()) __s = root_name().__s + p.__s.substr(__root_name_len(p.__s));
+      return *this;
+    }
+    if (!__s.empty() && !__is_sep(__s.back()) && __s.size() != __root_name_len(__s)) __s += preferred_separator;
+    __s += p.__s.substr(__root_name_len(p.__s));
     return *this;
   }
   path& append(const path& p) { return *this /= p; }
@@ -215,11 +298,18 @@ class path {
   template <class C> requires __ftl_wide_char<C> path& operator+=(C c) { return *this += path(&c, &c + 1); }
   path& concat(const path& p) { return *this += p; }
   path& remove_filename() {
-    unsigned long k = __s.rfind('/');
-    __s = k == __str::npos ? __str() : __s.substr(0, k + 1);
+    unsigned long rn = __root_name_len(__s);
+    unsigned long k = __rfind_sep(__s, rn);
+    __s = k == __str::npos ? __s.substr(0, rn) : __s.substr(0, k + 1);
     return *this;
   }
-  path& make_preferred() noexcept { return *this; }
+  path& make_preferred() noexcept {
+#ifdef _WIN32
+    for (char& c : __s)
+      if (c == '/') c = '\\';
+#endif
+    return *this;
+  }
   void swap(path& o) noexcept { __s.swap(o.__s); }
   path& replace_filename(const path& p) {
     remove_filename();
@@ -234,17 +324,18 @@ class path {
   }
   vector<__str> __elements() const {
     vector<__str> r;
-    unsigned long i = 0;
-    if (is_absolute()) {
+    unsigned long i = __root_name_len(__s);
+    if (i > 0) r.push_back(__s.substr(0, i));
+    if (i < __s.size() && __is_sep(__s[i])) {
       r.push_back("/");
-      while (i < __s.size() && __s[i] == '/') ++i;
+      while (i < __s.size() && __is_sep(__s[i])) ++i;
     }
     while (i < __s.size()) {
-      unsigned long e = __s.find('/', i);
+      unsigned long e = __find_sep(__s, i);
       if (e == __str::npos) e = __s.size();
       r.push_back(__s.substr(i, e - i));
-      while (e < __s.size() && __s[e] == '/') ++e;
-      if (e == __s.size() && __s.back() == '/') r.push_back(__str());
+      while (e < __s.size() && __is_sep(__s[e])) ++e;
+      if (e == __s.size() && __is_sep(__s.back())) r.push_back(__str());
       i = e;
     }
     return r;

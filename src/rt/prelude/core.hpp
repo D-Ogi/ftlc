@@ -27,11 +27,19 @@ struct initializer_list {
   using size_type = unsigned long;
   using iterator = const T*;
   using const_iterator = const T*;
+#if defined(_WIN64)
+  const T* b = nullptr;
+  const T* e = nullptr;
+  constexpr const T* begin() const noexcept { return b; }
+  constexpr const T* end() const noexcept { return e; }
+  constexpr unsigned long size() const noexcept { return b ? (unsigned long)(e - b) : 0UL; }
+#else
   const T* b = nullptr;
   long n = 0;
   const T* begin() const { return b; }
   const T* end() const { return b + n; }
   unsigned long size() const { return n; }
+#endif
 };
 [[ftl::hooks(lib_max = max, lib_min = min)]];
 template <class T, class... C> constexpr const T& max(const T& a, const T& b, C... c) {

@@ -39,14 +39,18 @@ inline usize uses_in(const Function& f, const Inst* v) {
     return n;
 }
 
+inline bool has_call_hi_ret(const Function* g) {
+    return g && (g->reg_ret || (g->sysv_ret.kind == 1 && g->sysv_ret.nwords == 2));
+}
+
 inline bool pure_call(const Inst* i) {
     return i->op == Op::Call && i->callee && (i->callee->attrs & (FnAttr::Pure | FnAttr::Const))
-        && i->callee->ret_ty != Ty::None && i->ty != Ty::None;
+        && !has_call_hi_ret(i->callee) && i->callee->ret_ty != Ty::None && i->ty != Ty::None;
 }
 
 inline bool readonly_call(const Inst* i) {
     const Function* g = i->op == Op::Call ? i->callee : nullptr;
-    return g && !g->writes_other && g->written_params == 0 && !g->reg_ret && g->ret_ty != Ty::None
+    return g && !g->writes_other && g->written_params == 0 && !has_call_hi_ret(g) && g->ret_ty != Ty::None
         && i->ty != Ty::None;
 }
 
@@ -82,7 +86,7 @@ inline bool is_pure(Op op) {
     b(Op::FAbs) | b(Op::FCopySign) | b(Op::FMinNum) | b(Op::FMaxNum) | b(Op::FEq) | b(Op::FNe) | b(Op::FLt) | b(Op::FLe) | b(Op::FGt) | \
     b(Op::FGe) | b(Op::SExt) | b(Op::ZExt) | b(Op::Trunc) | b(Op::SExt8) | b(Op::ZExt8) | b(Op::SExt16) | \
     b(Op::ZExt16) | b(Op::SIToF) | b(Op::UIToF) | b(Op::FToSI) | b(Op::FRound32) | b(Op::FExt) | \
-    b(Op::FTrunc) | b(Op::Bitcast) | b(Op::GlobalAddr) | b(Op::StrAddr) | b(Op::Const) | b(Op::FConst) | \
+    b(Op::FTrunc) | b(Op::Bitcast) | b(Op::GlobalAddr) | b(Op::StrAddr) | b(Op::FuncAddr) | b(Op::Const) | b(Op::FConst) | \
     b(Op::Select) | b(Op::Splat) | b(Op::VOp) | b(Op::VConst) | b(Op::VToInt) | b(Op::GOp) | b(Op::Ovf))
     return op_in(op, FTL_PURE(op_bit_lo), FTL_PURE(op_bit_hi));
 #undef FTL_PURE

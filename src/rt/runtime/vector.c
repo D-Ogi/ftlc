@@ -11,9 +11,18 @@ __attribute__((noinline)) static char* __ftl_vec_alloc_aligned(long bytes, long 
   return (char*)aligned_alloc((unsigned long)al, (unsigned long)bytes);
 }
 static char* __ftl_vec_alloc(long bytes, long esz) {
+#if defined(_WIN64)
+  (void)esz;
+  return (char*)malloc((unsigned long)(bytes > 0 ? bytes : 1));
+#else
   return bytes <= 1024 || (esz & -esz) <= 16 ? (char*)malloc((unsigned long)bytes) : __ftl_vec_alloc_aligned(bytes, esz & -esz);
+#endif
 }
 __attribute__((noinline)) char* __ftl_vec_reservation(long bytes) {
+#if defined(_WIN64)
+  (void)bytes;
+  return 0;
+#else
   unsigned long lim[2];
   if (__builtin_syscall(__FTL_NR_getrlimit, 9, (long)lim) == 0 && lim[0] != ~0UL) return 0;
   long len = bytes < (1L << 28) ? 1L << 32 : (bytes * 16 + 2097151) & ~2097151L;
@@ -24,12 +33,25 @@ __attribute__((noinline)) char* __ftl_vec_reservation(long bytes) {
   *(long*)h = (len - 16) | (255L << 48);
   *(long*)(h + 8) = __FTL_TAG(h + 16);
   return h + 16;
+#endif
 }
 __attribute__((noinline)) int __ftl_vec_set_capacity_slow(struct __ftl_vec* v, long c, long esz) {
   if ((unsigned long)(c | esz) >> 23 && (unsigned long)c > 0x7fffffffffffUL / (unsigned long)esz)
     __ftl_out_of_memory();
   long bytes = c * esz;
   char* o = v->p;
+#if defined(_WIN64)
+  long keep = v->n * esz;
+  char* p = (char*)malloc((unsigned long)(bytes > 0 ? bytes : 1));
+  if (!p) __ftl_out_of_memory();
+  if (o) {
+    if (keep > 0) memcpy(p, o, (unsigned long)keep);
+    free(o);
+  }
+  v->p = p;
+  v->cap = c;
+  return 0;
+#else
   long w = 0, room = 0, hc = o ? __ftl_hl_class(o) : 0;
   if (hc) {
     room = hc << 4;
@@ -62,6 +84,7 @@ __attribute__((noinline)) int __ftl_vec_set_capacity_slow(struct __ftl_vec* v, l
   v->p = p;
   v->cap = c;
   return zeroed;
+#endif
 }
 int __ftl_um_vec_set_capacity(struct __ftl_vec* v, long c, long esz) {
   if ((unsigned long)(c | esz) >> 23 && (unsigned long)c > 0x7fffffffffffUL / (unsigned long)esz)
@@ -88,6 +111,7 @@ void __ftl_um_all(void) {
   (void)__ftl_um_alloc_aligned, (void)__ftl_um_vec_set_capacity, (void)__ftl_um_str_usable_for;
 }
 int __ftl_vec_set_capacity(struct __ftl_vec* v, long c, long esz) {
+#if !defined(_WIN64)
   if (!__FTL_VEC_POISON && !v->p && !((unsigned long)(c | esz) >> 23) && c * esz <= 1024) {
     long k = (c * esz + 15) >> 4;
     char* p = __ftl_free_lists[k];
@@ -99,6 +123,7 @@ int __ftl_vec_set_capacity(struct __ftl_vec* v, long c, long esz) {
       return 0;
     }
   }
+#endif
   return __ftl_vec_set_capacity_slow(v, c, esz);
 }
 long __ftl_vec_floor;

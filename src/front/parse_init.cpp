@@ -721,6 +721,15 @@ void Parser::write_const(Var* g, Type* ty, Expr* e, u32 off) {
 
 bool Parser::write_scalar(Var* g, Type* ty, Expr* e, u32 off) {
     u8* at = g->data().data() + off;
+    if (lex_options.coff) {
+        Expr* u = e;
+        while (u->kind == ExprKind::Cast && (u->ty->is_ptr() || u->ty->size == target_ptr_size)) u = u->a;
+        if (u->is_func_addr() && ty->size == target_ptr_size) {
+            Var::Reloc r{off, -1, nullptr, 0, u->addr_fn};
+            g->relocs().push_back(r);
+            return true;
+        }
+    }
     if (e->kind == ExprKind::Int && !ty->is_float()) return std::memcpy(at, &e->ival, ty->size), true;
     if (e->kind == ExprKind::Float) return write_float_const(at, ty->is_float() ? ty : e->ty, e->fval), true;
     ConstVal c = const_value(e);
@@ -744,6 +753,14 @@ bool Parser::write_scalar(Var* g, Type* ty, Expr* e, u32 off) {
             }
             return true;
         case ConstVal::Int:
+            if (lex_options.coff && ty->size == target_ptr_size && ty->kind == TypeKind::Ptr && ty->base->kind == TypeKind::Func
+                && c.i >= first_func_id && usize(c.i - first_func_id) < func_by_id_.size()) {
+                Func* fn = same_entity(func_by_id_[usize(c.i - first_func_id)]);
+                use(fn);
+                Var::Reloc r{off, -1, nullptr, 0, fn};
+                g->relocs().push_back(r);
+                return true;
+            }
             if (ty->is_float()) {
                 write_float_const(at, ty, int_to_fp(c.i, e->ty->is_unsigned(), ty->size == 4));
             } else {

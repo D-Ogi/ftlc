@@ -315,13 +315,15 @@ class LinearScan {
         }
         return c + preserved_cost * f32(__builtin_popcountll(used & ~cfg_.clobber_mask));
     }
+    RegMask clobber_of(const LiveInterval& iv) const { return iv.wide_vec ? cfg_.wide_clobber_mask : cfg_.clobber_mask; }
+    RegMask clobber_of(i32 v) const { return clobber_of(ivs_[v]); }
     bool mark_savable(const Vec<i32>& order) {
         if (!cfg_.clobbers || cfg_.clobbers->empty()) return false;
         f32 reg_cost[64] = {};
         RegMask crossing = 0;
         for (i32 v : order) {
             i32 r = reg_[v];
-            if (r < 0 || (cfg_.clobber_mask >> r & 1)) continue;
+            if (r < 0 || (clobber_of(v) >> r & 1)) continue;
             const LiveInterval& iv = ivs_[v];
             if (!covers_clobber(v)) continue;
             bool can = iv.save_cost >= 0 && iv.parent < 0;
@@ -333,7 +335,7 @@ class LinearScan {
         for (i32 v : spilled_) {
             const LiveInterval& iv = ivs_[v];
             f32 limit = save_limit(iv);
-            bool no_preserved = !(iv.allowed & ~cfg_.clobber_mask);
+            bool no_preserved = !(iv.allowed & ~clobber_of(iv));
             if (iv.save_cost > 0 && iv.save_cost < limit && (no_preserved || iv.copies.empty()) && iv.parent < 0
                 && (no_preserved || limit - iv.save_cost >= 16))
                 gain += limit - iv.save_cost;
@@ -349,7 +351,7 @@ class LinearScan {
         return true;
     }
     f32 save_limit(const LiveInterval& iv) const {
-        return iv.allowed & ~cfg_.clobber_mask ? iv.weight * 0.25f : iv.weight;
+        return iv.allowed & ~clobber_of(iv) ? iv.weight * 0.25f : iv.weight;
     }
     Vec<LiveInterval>& ivs_;
     const RegAllocConfig& cfg_;
@@ -429,7 +431,8 @@ class LinearScan {
         if (meets_inactive(cur))
             for (i32 v : inactive_)
                 if (i32 r = reg_[v]; cand >> r & 1) overlap_blocks(v, iv.ranges, conflict_[r], 4 * max_split_blocks);
-        if (cfg_.clobbers && (cand & cfg_.clobber_mask) && covers_clobber(cur)) {
+        RegMask cm = clobber_of(cur);
+        if (cfg_.clobbers && (cand & cm) && covers_clobber(cur)) {
             RegMask clobbered = cand & clobbers(cur);
             cand &= ~clobbered;
             usize calls = 0;
@@ -696,6 +699,7 @@ class LinearScan {
         c.ranges = std::move(part);
         c.weight = w_in;
         c.allowed = ivs_[v].allowed;
+        c.wide_vec = ivs_[v].wide_vec;
         c.parent = v;
         c.hints[0] = v;
         c.carries_uses = true;
@@ -763,11 +767,14 @@ class LinearScan {
     RegMask clobbers_at(usize k) const { return cfg_.clobbers_of ? (*cfg_.clobbers_of)[k] : cfg_.clobber_mask; }
     RegMask clobbers(i32 cur) const {
         if (!covers_clobber(cur)) return 0;
-        if (!cfg_.clobbers_of) return cfg_.clobber_mask;
+        if (!cfg_.clobbers_of) return clobber_of(cur);
         RegMask& m = clobber_masks_[cur];
         i32 root = cur;
         while (ivs_[root].parent >= 0) root = ivs_[root].parent;
-        if (!m) m = clobbers_in(cfg_, root, ivs_[cur].ranges);
+        if (!m) {
+            m = clobbers_in(cfg_, root, ivs_[cur].ranges);
+            if (ivs_[cur].wide_vec && m) m |= cfg_.wide_clobber_mask;
+        }
         return m;
     }
     RegMask fixed_all_ = 0;
@@ -885,22 +892,23 @@ class LinearScan {
         RegMask wanted = usize(cur) >= base_n_ ? wanted_later(cur) : 0;
         blocked |= wanted;
         bool clobbered = covers_clobber(cur);
+        RegMask cm = clobber_of(cur);
         RegMask lost = clobbers(cur);
-        i32 chosen = iv.frameless && !lost ? pick(cur, blocked | ~cfg_.clobber_mask) : -1;
+        i32 chosen = iv.frameless && !lost ? pick(cur, blocked | ~cm) : -1;
         if (chosen < 0) chosen = pick(cur, blocked | lost);
         if (chosen >= 0 && cfg_.split && !wanted && usize(cur) < base_n_ && iv.parent < 0
             && !iv.copies.empty() && first_dormant(cur) < 0)
-            if (i32 r = split_for_partner(cur, chosen, fixed_blocked | lost | (iv.frameless ? ~cfg_.clobber_mask : 0));
+            if (i32 r = split_for_partner(cur, chosen, fixed_blocked | lost | (iv.frameless ? ~cm : 0));
                 r >= 0)
                 chosen = r;
         if (cfg_.clobbers_of && lost && iv.start() == 0 && iv.parent < 0 && iv.save_cost >= 0 && iv.save_cost <= 1.25f
             && iv.fixed_hint >= 0 && chosen != iv.fixed_hint && !(blocked >> iv.fixed_hint & 1))
             chosen = iv.fixed_hint, ivs_[cur].saved = true;
         if (const LiveInterval& c = ivs_[cur]; saving_ && clobbered && c.save_cost >= 0 && c.parent < 0) {
-            bool no_preserved = !(c.allowed & ~cfg_.clobber_mask);
+            bool no_preserved = !(c.allowed & ~cm);
             if (chosen < 0 ? c.save_cost < save_limit(c) && (no_preserved || c.copies.empty())
                            : want_save_[cur] != 0) {
-                i32 r = pick(cur, blocked | ~cfg_.clobber_mask);
+                i32 r = pick(cur, blocked | ~cm);
                 if (r >= 0) chosen = r, ivs_[cur].saved = true;
             }
         }
@@ -975,11 +983,12 @@ class LinearScan {
                                         : copy.weight;
             bool leaf = !cfg_.clobbers || cfg_.clobbers->empty();
             i32 best = chosen;
+            RegMask cm = clobber_of(cur);
             for (const auto& [p, w, edge] : iv.copies)
                 if (i32 r = reg_[p]; r >= 0 && !(blocked >> r & 1)
                     && (score[r] > score[best]
-                        || (leaf && score[r] == score[best] && (cfg_.clobber_mask >> r & 1)
-                            && !(cfg_.clobber_mask >> best & 1))))
+                        || (leaf && score[r] == score[best] && (cm >> r & 1)
+                            && !(cm >> best & 1))))
                     best = r;
             if (best != chosen) chosen = break_copy_cycle(cur, best, blocked);
         }
@@ -1000,6 +1009,7 @@ class LinearScan {
         if (iv.avoid2 >= 0 && reg_[iv.avoid2] >= 0) avoid_mask |= RegMask{1} << reg_[iv.avoid2];
         RegMask free = ~blocked & order_mask_;
         int passes = !free ? 0 : free & avoid_mask ? 2 : 1;
+        RegMask cm = clobber_of(cur);
         for (int pass = 0; pass < passes && chosen < 0; ++pass) {
             RegMask ok = ~blocked & (pass ? ~RegMask{0} : ~avoid_mask);
             if (RegMask kept = ok & ~prefer_saved_[group_root(ivs_, cur)]; kept & order_mask_) chosen = first_free(kept);
@@ -1009,7 +1019,7 @@ class LinearScan {
         if (chosen >= 0) {
             RegMask cycle = iv.copies.empty() ? 0 : phi_cycle_regs(cur);
             if (cycle >> chosen & 1) {
-                RegMask same_kind = (cfg_.clobber_mask >> chosen & 1) ? cfg_.clobber_mask : ~cfg_.clobber_mask;
+                RegMask same_kind = (cm >> chosen & 1) ? cm : ~cm;
                 if (i32 r = first_free(~blocked & same_kind & ~cycle & ~avoid_mask); r >= 0) chosen = r;
             }
         }
@@ -1017,14 +1027,16 @@ class LinearScan {
     }
 
     [[gnu::noinline]] i32 soft_avoid(i32 cur, RegMask blocked, i32 chosen) {
+        RegMask cm = clobber_of(cur);
         i32 plain = first_free(~blocked & ~prefer_saved_[group_root(ivs_, cur)]);
         if (plain < 0) plain = first_free(~blocked);
-        return plain >= 0 && (cfg_.clobber_mask >> plain & 1) != (cfg_.clobber_mask >> chosen & 1) ? plain : chosen;
+        return plain >= 0 && (cm >> plain & 1) != (cm >> chosen & 1) ? plain : chosen;
     }
     i32 break_copy_cycle(i32 cur, i32 chosen, RegMask blocked) const {
         if (!phi_cycle_regs(cur, cfg_.is_vector(chosen), chosen)) return chosen;
         RegMask cycle = phi_cycle_regs(cur, cfg_.is_vector(chosen));
-        RegMask same_kind = (cfg_.clobber_mask >> chosen & 1) ? cfg_.clobber_mask : ~cfg_.clobber_mask;
+        RegMask cm = clobber_of(cur);
+        RegMask same_kind = (cm >> chosen & 1) ? cm : ~cm;
         i32 r = first_free(~blocked & same_kind & ~cycle);
         return r >= 0 ? r : chosen;
     }
@@ -1581,9 +1593,13 @@ i32 local_scan(Vec<LiveInterval>& ivs, const RegAllocConfig& cfg, Vec<i32>& loc)
         while (si < sc.size() && sc[si].pos < from) ++si;
         while (ci < clob.size() && clob[ci] < from) ++ci;
         RegMask fixed_blocked = 0;
+        RegMask cm = iv.wide_vec ? cfg.wide_clobber_mask : cfg.clobber_mask;
         RegMask lost = 0;
         auto lose = [&](usize c, i32 end) {
-            if (c < clob.size() && clob[c] < end) lost = cfg.clobbers_of ? clobbers_in(cfg, cur, iv.ranges) : cfg.clobber_mask;
+            if (c < clob.size() && clob[c] < end) {
+                lost = cfg.clobbers_of ? clobbers_in(cfg, cur, iv.ranges) : cm;
+                if (iv.wide_vec && lost) lost |= cfg.wide_clobber_mask;
+            }
         };
         if (!holes) {
             w[cur] = weight_per_length(iv.weight, to - from);
@@ -1658,7 +1674,7 @@ i32 local_scan(Vec<LiveInterval>& ivs, const RegAllocConfig& cfg, Vec<i32>& loc)
             chosen = first_free(~blocked & (pass ? ~RegMask{0} : ~avoid_mask));
         if (iv.avoid_soft && passes == 2 && chosen >= 0 && free_choice) {
             i32 plain = first_free(~blocked);
-            if (plain >= 0 && (cfg.clobber_mask >> plain & 1) != (cfg.clobber_mask >> chosen & 1)) chosen = plain;
+            if (plain >= 0 && (cm >> plain & 1) != (cm >> chosen & 1)) chosen = plain;
         }
         if (chosen < 0) {
             f32 cost[64];

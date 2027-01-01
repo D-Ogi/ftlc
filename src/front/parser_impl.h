@@ -166,6 +166,7 @@ struct TemplateDecl {
     bool deduce_tables = false;
     bool is_class = false;
     bool runtime = false;
+    bool in_std = false;
     bool has_explicit = false;
     bool always_explicit = false;
     bool static_data = false;
@@ -401,6 +402,8 @@ struct NsInfo {
     Vec<usize> using_pos{};
     SrcLoc loc{};
     usize using_std_pos = 0;
+    bool in_std = false;
+    u32 abi_tag = 0;
     Vec<u32> reads{};
     usize unit = 0;
 };
@@ -572,6 +575,16 @@ class Parser : TokenCursor, ParseState, SoftState {
     friend struct ConstEval;
     friend struct Loader;
     friend struct ViewMaker;
+#if defined(FTL_ABI_WIN64)
+    friend struct MsvcMangler;
+    static String mangle_msvc_var(const void* ctx, const Var* g);
+    static String mangle_msvc_fn(const void* ctx, const Func* f);
+#else
+    friend struct ItaniumMangler;
+    static String mangle_itanium_var(const void* ctx, const Var* g);
+    static String mangle_itanium_fn(const void* ctx, const Func* f);
+    void init_sysv_va_list();
+#endif
 
    public:
     Parser(LexResult& lx, usize user_start, bool cxx)
@@ -787,6 +800,8 @@ class Parser : TokenCursor, ParseState, SoftState {
     bool ref_cond_decl_ = false;
     bool sb_inner_ = false;
     bool pick_only_ = false;
+    bool eq_rewrite_ = false;
+    Vec<const StructDef*> tmpl_assign_checking_;
     bool in_support_ = false;
     bool fn_try_pending_ = false;
     bool last_vol_qual_ = false;
@@ -940,6 +955,10 @@ class Parser : TokenCursor, ParseState, SoftState {
     Func* tgmath_target(Func* f, const Vec<Expr*>& args);
     Expr* typeid_object(Type* t, SrcLoc loc);
     Expr* typeid_dynamic(Expr* v, SrcLoc loc);
+#if defined(FTL_ABI_WIN64)
+    Expr* uuidof_object(Type* t, SrcLoc loc);
+    UnorderedMap<StructDef*, Var*> class_uuids_;
+#endif
     Func* dyn_typeid_ = nullptr;
     String mangle(Type* t);
     String mangle_plain(Type* t);
@@ -964,6 +983,8 @@ class Parser : TokenCursor, ParseState, SoftState {
         Vec<u32> own;
         Vec<Type*> classes;
         bool lib_class = false;
+        bool std_ns = false;
+        bool global_ns = false;
         bool global_user = false;
         bool unnamed = false;
         u32 epoch = UINT32_MAX;
@@ -1291,7 +1312,9 @@ class Parser : TokenCursor, ParseState, SoftState {
     bool c_enum_keys_ = false;
     static bool is_dependent(Type* t);
     static bool any_dependent(const Vec<TArg>& args) {
-        return any_of(args, [](const TArg& a) { return is_dependent(a.ty); });
+        return any_of(args, [](const TArg& a) {
+            return is_dependent(a.ty) || a.vph == 1 || (a.tt() && a.tt()->ttp_index >= 0);
+        });
     }
     void bind_template_param(u32 sym, const TArg& a);
     void bind_template_params(const ThinVec<PlainPair<u32, TArg>>& b);
@@ -1696,6 +1719,19 @@ class Parser : TokenCursor, ParseState, SoftState {
     void member_tail_rest(Func* f, Vec<Var*>& params, bool listed);
     void finish_class(Type* st);
     Expr* store_class_id(Type* cls, Expr* obj);
+#if defined(FTL_ABI_WIN64)
+    Var* msvc_vtable_for(Type* cls);
+    Var* msvc_sec_vtable_for(Type* cls, Type* base_ty, u32 base_off);
+    Func* msvc_deleting_dtor(Type* cls, Func* dtor);
+    Func* msvc_deleting_dtor_thunk(Type* cls, Func* dtor, u32 sub_off);
+    Func* msvc_this_thunk(Type* cls, Func* ov, i64 delta_to_ov_cls);
+#else
+    Var* itanium_vtable_for(Type* cls);
+    Var* itanium_sec_vtable_for(Type* cls, Type* base_ty, u32 base_off);
+    Func* itanium_deleting_dtor(Type* cls, Func* dtor);
+    Func* itanium_dtor_thunk(Type* cls, Func* target, u32 sub_off, bool is_del);
+    Func* itanium_this_thunk(Type* cls, Func* ov, i64 delta_to_ov_cls);
+#endif
     void collect_cid_offsets(Type* cls, u32 base, Vec<u32>& out);
     static bool may_declare_method(StructDef* sd, u32 name);
     Func* final_overrider(Type* c, Func* f);
@@ -1788,6 +1824,21 @@ class Parser : TokenCursor, ParseState, SoftState {
     Expr* destroying_call(Func* dd, Type* tag, Type* cls, Expr* obj, SrcLoc loc);
     Expr* ref_cast_check(Expr* r, Type* target, SrcLoc loc);
     UnorderedMap<Func*, Func*> dispatchers_;
+#if defined(FTL_ABI_WIN64)
+    UnorderedMap<StructDef*, Func*> msvc_del_dtors_;
+    UnorderedMap<u64, Func*> msvc_dtor_thunks_;
+    Func* msvc_init_hdr_ = nullptr;
+    Func* msvc_init_ftr_ = nullptr;
+    Func* msvc_init_thread_fn(bool is_footer);
+#else
+    UnorderedMap<StructDef*, Func*> itanium_del_dtors_;
+    UnorderedMap<u64, Func*> itanium_dtor_thunks_;
+    Func* itanium_guard_acq_ = nullptr;
+    Func* itanium_guard_rel_ = nullptr;
+    Func* itanium_guard_fn(bool is_release);
+    Type* sysv_va_tag_ = nullptr;
+    Type* sysv_va_arr_ = nullptr;
+#endif
     struct VirtualArm { Func* impl; Stmt *cs, *run; };
     struct VirtualArms { Stmt *sw = nullptr, *body = nullptr; UnorderedMap<StructDef*, VirtualArm> of; };
     UnorderedMap<Func*, VirtualArms> virtual_arms_;
@@ -2298,6 +2349,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     bool ctor_guide_ = false;
     bool using_std_ = false;
     Vec<usize> using_std_at_;
+    Vec<u32> block_using_std_;
     bool inline_nss_ = false;
     bool req_plain_ = false;
     bool in_concept_ = false;
@@ -3636,7 +3688,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     Func* target_overload(const Expr* e, Type* fty);
     Expr* template_ref(Vec<TemplateDef*> tds, SrcLoc loc);
     Func* template_ref_for(Func* ph, Type* fty, SrcLoc loc, bool must = true);
-    Func* dispatcher_for(Type* fty, bool wrapper, bool noproto = false);
+    Func* dispatcher_for(Type* fty, bool wrapper, bool noproto = false, bool mem_fn = false);
     Expr* call_dispatcher(Func* d, Expr* fp, Vec<Expr*> a, SrcLoc loc);
     Expr* call_through_pointer(Expr* fp, Type* fty, Vec<Expr*>& args, SrcLoc loc);
     Type* function_wrapper(Type* fty, bool move_only = false);
@@ -3647,7 +3699,11 @@ class Parser : TokenCursor, ParseState, SoftState {
     }
     static bool is_cmath_name(StringView n);
     static bool is_function_wrapper_name(StringView n) {
+#if defined(FTL_ABI_WIN64)
+        return n == "move_only_function" || n == "copyable_function";
+#else
         return n == "function" || n == "move_only_function" || n == "copyable_function";
+#endif
     }
     static bool is_int128_name(StringView n) { return n == "__int128" || n == "__int128_t" || n == "__uint128_t"; }
     Expr* assign_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made = nullptr);
@@ -4067,8 +4123,23 @@ class Parser : TokenCursor, ParseState, SoftState {
             return true;
         }
     };
-    const Entry* lookup_in(u32 ns, u32 sym, bool via_using = true, NsSeen* seen = nullptr) const;
-    const Entry* lookup_in_ns(u32 ns, u32 sym, bool via_using, NsSeen* seen) const;
+    bool std_visible() const {
+        if (in_runtime() || in_user_std_ || (cur_ns_ < nss_.size() && nss_[cur_ns_].in_std)) return true;
+        if ((cur_class_ && cur_class_->sd && cur_class_->sd->in_std)
+            || (body_class_ && body_class_->sd && body_class_->sd->in_std)
+            || (fn_ && fn_->in_std))
+            return true;
+        if (using_std_ || !block_using_std_.empty()) return true;
+        for (u32 a = cur_ns_;; a = nss_[a].parent) {
+            if (nss_[a].using_std_pos && (nss_[a].using_std_pos == SIZE_MAX || using_visible(nss_[a].using_std_pos)))
+                return true;
+            if (!a) break;
+        }
+        return false;
+    }
+    const Entry* lookup_in(u32 ns, u32 sym, bool via_using = true, NsSeen* seen = nullptr,
+                           bool std_only = false) const;
+    const Entry* lookup_in_ns(u32 ns, u32 sym, bool via_using, NsSeen* seen, bool std_only = false) const;
     struct MethodPrefix {
         u32 name = 0, ns = 0;
         bool set = false;
@@ -4354,7 +4425,13 @@ class Parser : TokenCursor, ParseState, SoftState {
     UnorderedSet<const Func*> escalated_;
     Var* constant_object(Type* t, Vec<u8> img, Vec<Var::Reloc> relocs, SrcLoc loc);
     static bool packs_varargs(const Func* f) {
+#if defined(FTL_ABI_WIN64)
+        return f->ty->variadic && f->runtime && interner().name(f->name).starts_with("__ftl_");
+#else
+        if (lex_options.coff)
+            return f->ty->variadic && f->runtime && interner().name(f->name).starts_with("__ftl_");
         return f->ty->variadic && (!f->cls || !f->runtime);
+#endif
     }
     Vec<Expr*> pack_varargs(Vec<Expr*> args, usize fixed, SrcLoc loc);
     Expr* rt_call(StringView name, Vec<Expr*> args, SrcLoc loc) { return call(rt(name), std::move(args), loc); }
@@ -4420,7 +4497,11 @@ class Parser : TokenCursor, ParseState, SoftState {
     static bool same_but_pcv(Type* a, Type* b);
     static bool similar_ptr(Type* a, Type* b);
     bool x87_ld() const { return x87_long_double; }
-    static Type* c_wchar_type() { return arch_info.wchar_signed ? int_type : uint_type; }
+#if defined(FTL_ABI_WIN64)
+    static Type* c_wchar_type() { return ushort_type; }
+#else
+    static Type* c_wchar_type() { return lex_options.short_wchar ? ushort_type : (arch_info.wchar_signed ? int_type : uint_type); }
+#endif
     static bool is_sf(const Type* t) { return t->is_struct() && t->sd && t->sd->name - S___ftl_ld < 4u; }
     static bool is_ld(const Type* t) { return t->is_struct() && t->sd && t->sd->name == S___ftl_ld; }
     static u32 sf_index(const Type* t) { return t->sd->name - S___ftl_ld; }
@@ -4437,7 +4518,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         return prefix[sf_index(t)];
     }
     static bool is_floatn_sym(u32 s) {
-        return s == S__Float16 || s == S__Float32 || s == S__Float64 || s == S__Float128 || s == S__Float32x
+        return s == S__Float16 || s == S___fp16 || s == S__Float32 || s == S__Float64 || s == S__Float128 || s == S__Float32x
             || s == S__Float64x || s == S___float128 || s == S___bf16;
     }
     static bool sf_unordered(const Type* a, const Type* b) {
@@ -5218,6 +5299,14 @@ class Parser : TokenCursor, ParseState, SoftState {
     Type* ordering_named(StringView n) {
         return ordering_type(n == "strong_ordering" ? 0 : n == "weak_ordering" ? 1 : 2);
     }
+    Type* std_ordering_class(int k) const;
+    int std_ordering_class_kind(const Type* t) const;
+    int ordering_cat(const Type* t) const {
+        int k = ordering_kind(t);
+        return k >= 0 ? k : std_ordering_class_kind(t);
+    }
+    Expr* make_ordering_value(int k, Expr* v, SrcLoc loc);
+    Expr* ordering_to_int(Expr* c, SrcLoc loc);
     bool is_ordering_name(const Token& t, int q = qual_none) const;
     static bool lvalue_like(const Expr* e) { return e->is_lvalue() || (e->kind == ExprKind::Comma && e->lv_comma); }
     static bool c_literal_comma(const Expr* e) {
@@ -5257,7 +5346,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     static bool null_ptr_const(const Expr* e);
     bool zero_literal(const Expr* a) const {
         return a->kind == ExprKind::Int && a->ival == 0
-            && !(cxx() && (a->var || a->ty->is_enum || ((a->in_union || a->ty->kind == TypeKind::Bool
+            && !(cxx() && (a->var || a->ty->is_enum || ((a->in_union || (a->ty->kind == TypeKind::Bool && (!target_os_windows || sfinae_))
                                                          || a->ty->kind == TypeKind::Char) && !in_runtime())));
     }
     Type* composite_member_ptr(Type* a, Type* b);
@@ -5629,6 +5718,9 @@ class Parser : TokenCursor, ParseState, SoftState {
     bool warn_unchecked(Func* f, usize from);
     u32 sym_closure_ = interner().intern("__closure"), sym_compat_ = interner().intern("compat");
     u32 sym_export_ = interner().intern("export"), sym_ftl_alignas_ = interner().intern("__ftl_alignas");
+#if defined(FTL_ABI_WIN64)
+    u32 sym_ftl_uuid_ = interner().intern("__ftl_uuid");
+#endif
     u32 sym_likely_mark_ = interner().intern("__ftl_likely"), sym_tu_end_ = interner().intern("__ftl_tu_end");
     u32 sym_unlikely_mark_ = interner().intern("__ftl_unlikely"), sym_imported_ = interner().intern("__ftlimp");
     u32 sym_import_ = interner().intern("__import"), sym_import_kw_ = interner().intern("import");
@@ -5699,7 +5791,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         Pair<usize, usize> at{SIZE_MAX, 0};
         Type* cls = nullptr;
         u32 ns = 0;
-        bool defined = false, scoped = false, user_scoped = false, fixed = false, anon = false, lib = false;
+        bool defined = false, scoped = false, user_scoped = false, fixed = false, anon = false, lib = false, in_std = false;
         bool c = false, c_fwd = false;
         bool c_fwd_packed = false;
     };
@@ -6309,6 +6401,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     Vec<u32> binding_names();
     void expand_binding_pack(Vec<u32>& names, i64 elems);
     bool is_init_list(Type* t);
+    bool init_list_two_ptrs(Type* il_ty);
     Expr* make_init_list(Type* il_ty, Expr* list, SrcLoc loc);
     Type* template_list_param(TemplateDef* td, Expr* list);
     Expr* list_init(Type* cls, Expr* obj, Expr* list, SrcLoc loc, InitKind k = InitKind::List);

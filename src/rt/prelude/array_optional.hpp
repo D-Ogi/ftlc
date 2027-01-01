@@ -408,6 +408,7 @@ template <class V, class It, bool R20 = false> requires requires(It i) { *i; ++i
       return;
     }
   }
+#if !defined(_WIN64)
   if constexpr (is_same_v<V, vector<typename V::value_type>> && (R20 ? __ftl_fwd20<It>() : __ftl_fwd17<It>())) {
     unsigned long n = 0;
     if constexpr (requires { l - f; }) n = (unsigned long)(l - f);
@@ -422,7 +423,9 @@ template <class V, class It, bool R20 = false> requires requires(It i) { *i; ++i
         throw;
       }
     else __ftl_vec_extend(v, f, l, n);
-  } else {
+  } else
+#endif
+  {
     if constexpr (__ftl_direct_v<It>) {
       if (l - f > 0) v.reserve((unsigned long)(l - f));
     } else if constexpr (R20 ? __ftl_fwd20<It>() : __ftl_fwd17<It>()) {

@@ -34,11 +34,15 @@ struct SymReloc {
     bool code = false;
     bool rel = false;
     bool image = false;
+    bool tls_idx = false;
+    bool got = false;
 };
 struct CallFix {
     usize at;
     Function* target;
     bool table = false;
+    bool is_addr = false;
+    bool got = false;
 };
 
 struct PoolReq {
@@ -47,6 +51,10 @@ struct PoolReq {
 };
 
 struct FuncCode {
+    struct RoJumpTable {
+        u32 lea_at = 0;
+        Vec<u32> targets;
+    };
     Asm a;
     usize entry = 0;
     bool line_aligned = false;
@@ -56,6 +64,7 @@ struct FuncCode {
     Vec<CallFix> calls;
     Vec<Reloc> asm_calls;
     Vec<PoolReq> pool;
+    Vec<RoJumpTable> ro_jtables;
     Unique<FuncDebug> dbg;
     FuncCodeCache::Code cached;
     u32 frame_bytes = 0, spill_slots = 0;
@@ -135,7 +144,8 @@ struct Image {
             if (r.local) r.index = f->local_const_globals[r.index];
             if (r.is_string) r.index = first_string(r.index);
             put(r.at), put(u64(r.index)), put(u64(r.addend));
-            put(u64(r.is_string) | u64(r.tls) << 1 | u64(r.pool || r.local) << 2 | u64(r.code) << 3 | u64(r.rel) << 4);
+            put(u64(r.is_string) | u64(r.tls) << 1 | u64(r.pool || r.local) << 2 | u64(r.code) << 3 | u64(r.rel) << 4
+                | u64(r.tls_idx) << 5 | u64(r.image) << 6 | u64(r.got) << 7);
         }
         for (const CallFix& c : fc.calls) {
             auto it = folded.find(c.target);
@@ -171,12 +181,16 @@ struct Image {
     void append(Function* f, FuncCode& fc) {
         Vec<i32> pooled;
         for (PoolReq r : fc.pool) pooled.push_back(pool_global(r));
-        if (Function* same = fold_into(f, fc, pooled)) {
-            f->text_pos = same->text_pos;
-            return;
+        if (!link.coff) {
+            if (Function* same = fold_into(f, fc, pooled)) {
+                f->text_pos = same->text_pos;
+                return;
+            }
         }
         if (!f->fnptr_table.empty()) append_table(f);
         const usize entry_align = fc.line_aligned ? 64 : optimize && !fc.never ? 16 : 1;
+        u32 align = u32(entry_align);
+        if (f->align > align) align = f->align;
         while (a.pos() & (entry_align - 1)) a.byte(0x90);
         if (fc.line_aligned) link.code_align = max<u32>(link.code_align, 64);
         if (f->align > 16) {
@@ -184,12 +198,15 @@ struct Image {
             link.code_align = max(link.code_align, f->align);
         }
         usize base = a.pos();
+        u32 reloc_begin = u32(link.relocs.size());
         f->text_pos = i64(base + fc.entry);
         a.code.resize(base + fc.a.code.size());
         if (!fc.a.code.empty()) std::memcpy(a.code.data() + base, fc.a.code.data(), fc.a.code.size());
-        if (usize words = fold_words_.size() - fold_from_) {
-            folds.emplace(fold_hash_, CodeTwin{f, base, u32(fold_from_), u32(words)});
-            fold_from_ = fold_words_.size();
+        if (!link.coff) {
+            if (usize words = fold_words_.size() - fold_from_) {
+                folds.emplace(fold_hash_, CodeTwin{f, base, u32(fold_from_), u32(words)});
+                fold_from_ = fold_words_.size();
+            }
         }
         for (SymReloc r : fc.abs) {
             r.at += base;
@@ -204,8 +221,15 @@ struct Image {
             if (r.local) r.index = f->local_const_globals[r.index], r.local = false;
             add_abs(r);
         }
-        for (CallFix c : fc.calls) add_call(c.at + base, c.target, c.table);
+        for (CallFix c : fc.calls) add_call(c.at + base, c.target, c.table, c.is_addr, c.got);
         for (Reloc r : fc.asm_calls) r.at += u32(base), link.relocs.push_back(r);
+        if (link.coff) {
+            u32 cidx = u32(link.coff_funcs.size());
+            link.coff_funcs.push_back({f, u32(base), u32(fc.entry), u32(fc.a.code.size()), align, reloc_begin,
+                                       u32(link.relocs.size())});
+            for (auto& jt : fc.ro_jtables)
+                link.coff_jtables.push_back({cidx, jt.lea_at, std::move(jt.targets)});
+        }
         if (link.debug) [[unlikely]] {
             FuncDebug d = fc.dbg ? std::move(*fc.dbg) : FuncDebug();
             d.func = f;
@@ -220,21 +244,24 @@ struct Image {
     void add_abs(const SymReloc& r) {
         if (r.image) [[unlikely]]
             return add_image(r);
-        RelocKind k = r.code ? RelocKind::Abs32Code
-                    : r.tls  ? RelocKind::TpOff32
-                    : r.rel  ? RelocKind::Rel32
-                             : RelocKind::Abs32;
+        RelocKind k = r.code    ? RelocKind::Abs32Code
+                    : r.tls_idx ? RelocKind::TlsIndex32
+                    : r.tls     ? RelocKind::TpOff32
+                    : r.got     ? RelocKind::GotPcRel32
+                    : r.rel     ? RelocKind::Rel32
+                                : RelocKind::Abs32;
         link.relocs.push_back({r.at, k, r.is_string, r.index, r.addend});
     }
     [[gnu::noinline]] void add_image(const SymReloc& r) {
         link.relocs.push_back({r.at, r.index < 0 ? RelocKind::ImageMark : RelocKind::ImageOff32, r.is_string,
                                max(r.index, 0), r.addend});
     }
-    void add_call(usize at, Function* target, bool table = false) {
-        link.relocs.push_back(
-            {static_cast<u32>(at), !table ? RelocKind::CallRel32 : link.pie ? RelocKind::TableRel32 : RelocKind::TableAbs32,
-             false, -1, 0, target}
-        );
+    void add_call(usize at, Function* target, bool table = false, bool is_addr = false, bool got = false) {
+        RelocKind k = table   ? (link.pie ? RelocKind::TableRel32 : RelocKind::TableAbs32)
+                    : got     ? RelocKind::FuncGotPcRel32
+                    : is_addr ? RelocKind::FuncRel32
+                              : RelocKind::CallRel32;
+        link.relocs.push_back({static_cast<u32>(at), k, false, -1, 0, target});
     }
     void append_table(Function* f) {
         while (a.pos() % 8) a.byte(0xCC);
@@ -255,7 +282,9 @@ constexpr i32 park_gpr1 = -24, park_gpr2 = -16, park_gpr = -8;
 #if defined(FTL_OS_WINDOWS)
 constexpr Mem teb_slot(i32 k) { return Mem{NoReg, NoReg, 0, 0x1480 + 8 * k}; }
 constexpr i32 teb_canary = 46, teb_tcb = 47, teb_parks = 48;
+#if !defined(FTL_ABI_WIN64)
 Mem red_zone(i32 off) { return Mem{NoReg, NoReg, 0, teb_slot(teb_parks).disp + 128 + off}; }
+#endif
 #else
 Mem red_zone(i32 off) { return Mem{RSP, NoReg, 1, off}; }
 #endif
@@ -265,9 +294,15 @@ constexpr Reg GTmp = RSP;
 constexpr Reg STmp = static_cast<Reg>(63);
 
 void build_x64_register_file(RegisterFile& rf, bool rbp_allocatable, bool xmm15_allocatable) {
+#if defined(FTL_ABI_WIN64)
+    if (rbp_allocatable)
+        rf.order[RegisterFile::Int] = {RCX, RDX, R8, R9, R10, RAX, R11, RBX, RDI, RSI, R12, R13, R14, R15, RBP};
+    else rf.order[RegisterFile::Int] = {RCX, RDX, R8, R9, R10, RAX, R11, RBX, RDI, RSI, R12, R13, R14, R15};
+#else
     if (rbp_allocatable)
         rf.order[RegisterFile::Int] = {RSI, RDI, R8, R9, R10, RCX, RDX, RAX, R11, RBX, R12, R13, R14, R15, RBP};
     else rf.order[RegisterFile::Int] = {RSI, RDI, R8, R9, R10, RCX, RDX, RAX, R11, RBX, R12, R13, R14, R15};
+#endif
     i32 xend = xmm15_allocatable ? XMM15 + 1 : XMM15;
     rf.order[RegisterFile::Float].resize(usize(xend - XMM0));
     for (i32 r = XMM0; r < xend; ++r)
@@ -277,8 +312,15 @@ void build_x64_register_file(RegisterFile& rf, bool rbp_allocatable, bool xmm15_
         rf.order[RegisterFile::Wide][r - ZMM16 - 1] = i8(r);
     rf.vector = 0;
     for (i32 r = XMM0; r < ZMM16 + 16; ++r) rf.vector |= RegMask{1} << r;
+#if defined(FTL_ABI_WIN64)
+    rf.caller_saved = 0;
+    for (Reg r : {RAX, RCX, RDX, R8, R9, R10, R11}) rf.caller_saved |= RegMask{1} << r;
+    for (i32 r = XMM0; r <= XMM5; ++r) rf.caller_saved |= RegMask{1} << r;
+    for (i32 r = ZMM16; r < ZMM16 + 16; ++r) rf.caller_saved |= RegMask{1} << r;
+#else
     rf.caller_saved = rf.vector;
     for (Reg r : {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11}) rf.caller_saved |= RegMask{1} << r;
+#endif
     rf.all.clear(), rf.all_mask = 0;
     for (u8 c = 0; c < RegisterFile::NumClasses; ++c) {
         rf.masks[c] = 0;
@@ -293,6 +335,23 @@ const RegisterFile& x64_register_file(bool fp_allocatable, bool xmm15_allocatabl
     return rf;
 }
 
+#if defined(FTL_ABI_WIN64)
+constexpr CallConv sysv{
+    {RCX, RDX, R8, R9},
+    {XMM0, XMM1, XMM2, XMM3},
+    4,
+    4,
+    128
+};
+static_assert(-park_xmm_tmp == sysv.red_zone);
+
+[[gnu::always_inline]] inline Reg next_arg_reg(bool fp, int& gi, int& fi) {
+    int idx = gi++;
+    fi = gi;
+    if (idx >= 4) return NoReg;
+    return static_cast<Reg>(fp ? sysv.float_args[idx] : sysv.int_args[idx]);
+}
+#else
 constexpr CallConv sysv{
     {RDI, RSI, RDX, RCX, R8, R9},
     {XMM0, XMM1, XMM2, XMM3, XMM4, XMM5, XMM6, XMM7},
@@ -305,6 +364,10 @@ static_assert(-park_xmm_tmp == sysv.red_zone);
 [[gnu::always_inline]] inline Reg next_arg_reg(bool fp, int& gi, int& fi) {
     if (fp) return fi < sysv.n_float_args ? static_cast<Reg>(sysv.float_args[fi++]) : NoReg;
     return gi < sysv.n_int_args ? static_cast<Reg>(sysv.int_args[gi++]) : NoReg;
+}
+#endif
+[[gnu::always_inline]] inline usize call_nargs(const Inst* c) {
+    return c->callee && c->callee->is_indirect ? c->ops.size() - 1 : c->ops.size();
 }
 
 struct Fold {
@@ -349,7 +412,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     FuncGen(Function& f, const Module& m, FuncCode& out, const CodegenOptions& o)
         : FuncAlloc(f, o.optimize), mod_(m), out_(out), a_(out.a), avx_(own(f, o.isa & Avx, Avx)), avx2_(own(f, m.avx2, Avx2)),
           bmi_(own(f, o.isa & Bmi, Bmi)), bmi2_(own(f, o.isa & Bmi2, Bmi2)), lzcnt_(own(f, o.isa & Lzcnt, Lzcnt)), keep_fp_(o.frame_pointer),
-          dbg_(o.debug), pie_(o.pie), ssp_level_(o.stack_protector), ssp_fail_(o.stack_chk_fail) {
+          dbg_(o.debug), coff_(o.coff), elf_vis_hidden_(o.elf_vis_hidden), pie_(o.pie), ssp_level_(o.stack_protector), ssp_fail_(o.stack_chk_fail) {
         region_avoid_ = RegMask{1} << R11;
         spares([](auto&... c) { borrow_bundle(c...); });
     }
@@ -361,7 +424,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     void spares(F&& f) {
         f(skip_, order_, carry_fused_, flag_pass_, loc_, pos_, block_from_, block_to_, live_idx_, live_val_,
           call_positions_, call_insts_, scratch_points_, alloc_scratch_,
-          spill_off_, alloca_off_, seg_at_, slot_of_, block_segs_, pre_loads_, loop_slot_, home_loc_,
+          spill_off_, spill_bytes_, alloca_off_, seg_at_, slot_of_, block_segs_, pre_loads_, loop_slot_, home_loc_,
           uses_.start, uses_.list, block_pos_, jump_fix_, jump_target_, flags_from_prev_, live_in_,
           child_at_p_, child_at_s_, split_home_, inst_of_, split_stamp_, outer_of_, pre_split_, call_freq_, call_block_, call_saves_, save_stamp_, pos_fix_, placed_, code_of_, jt_of_,
           table_block_, framed_blocks_, restore_at_, frame_required_by_block_, occ_, spill_at_, def_slot_,
@@ -370,7 +433,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
 
     void run() {
         if (dbg_) [[unlikely]] out_.dbg = std::make_unique<FuncDebug>();
-        for (int gi = 0, fi = 0; Ty t : f_.params) param_reg_.push_back(next_arg_reg(sse_arg(t), gi, fi));
+        const auto* fbv = (coff_ && !f_.sysv_byval.empty()) ? &f_.sysv_byval : nullptr;
+        int gi = 0, fi = 0;
+        for (usize k = 0; k < f_.params.size(); ++k) {
+            if (find_byval(fbv, k)) param_reg_.push_back(NoReg);
+            else param_reg_.push_back(next_arg_reg(sse_arg(f_.params[k]), gi, fi));
+        }
         compact_ids(f_);
         prepare();
         analyze();
@@ -392,9 +460,20 @@ class FuncGen : public FuncAlloc<FuncGen> {
     const Module& mod_;
     FuncCode& out_;
     static constexpr int fs_prefix = 0x64;
-#if defined(FTL_OS_WINDOWS)
+#if defined(FTL_OS_WINDOWS) && !defined(FTL_ABI_WIN64)
     static constexpr int tcb_prefix = -1;
     static constexpr Mem tcb_canary = teb_slot(teb_canary), tcb_self = teb_slot(teb_tcb);
+#elif defined(FTL_ABI_WIN64)
+    static constexpr int tcb_prefix = -1;
+    static constexpr Mem tcb_canary{NoReg, NoReg, 1, 0}, tcb_self{NoReg, NoReg, 1, 0};
+    Vec<Reg> saved_xmm_;
+    Vec<i32> saved_xmm_off_;
+    i32 park_base_ = 0;
+    i32 out_arg_bytes_ = 0;
+    Mem red_zone(i32 off) const { return Mem{RBP, NoReg, 1, park_base_ + off}; }
+    bool xmm_allowed_scratch(i8 r) const {
+        return r <= XMM5 || r == XMM14 || r == XMM15 || (used_mask_ >> r & 1);
+    }
 #else
     static constexpr int tcb_prefix = fs_prefix;
     static constexpr Mem tcb_canary{NoReg, NoReg, 1, 0x28}, tcb_self{};
@@ -405,9 +484,24 @@ class FuncGen : public FuncAlloc<FuncGen> {
     bool avx_, avx2_;
     bool ai_tried_ = false;
     bool bmi_, bmi2_, lzcnt_, keep_fp_;
-    bool dbg_;
-    bool pie_;
+    bool dbg_, coff_, elf_vis_hidden_, pie_;
+    i32 va_save_off_ = 0;
     Vec<Reg> param_reg_;
+    static const Function::SysvByVal* find_byval(const SmallVec<Function::SysvByVal, 2>* bv, usize param) {
+        if (!bv) return nullptr;
+        for (const auto& x : *bv)
+            if (x.param == param) return &x;
+        return nullptr;
+    }
+    const SmallVec<Function::SysvByVal, 2>* call_byvals(const Inst* c) const {
+        if (!coff_) return nullptr;
+        if (c->callee && !c->callee->sysv_byval.empty()) return &c->callee->sysv_byval;
+        if (!mod_.call_byval.empty()) {
+            auto it = mod_.call_byval.find(c);
+            if (it != mod_.call_byval.end()) return &it->second;
+        }
+        return nullptr;
+    }
     int ssp_level_;
     Function* ssp_fail_;
     bool ssp_ = false;
@@ -444,11 +538,21 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return contains(zext_bools_, c);
     }
     Vec<i32> spill_off_;
+    Vec<u8> spill_bytes_;
     Vec<i32> alloca_off_;
     Vec<Reg> saved_regs_;
     bool omit_fp_ = false, has_calls_ = false, has_vec_ = false, has_ymm_ = false, has_zmm_ = false;
     bool ivec_insts_ = false;
     [[nodiscard]] i32 xmm_slot_bytes() const { return has_zmm_ ? 64 : has_ymm_ ? 32 : has_vec_ ? 16 : 8; }
+    static u8 ty_spill_bytes(Ty t) {
+        u32 s = ty_size(t);
+        return s <= 8 ? 8 : u8(s);
+    }
+    [[nodiscard]] u8 slot_bytes(i32 l) const {
+        if (l == edge_park_loc) return u8(xmm_slot_bytes());
+        usize k = usize(-1 - l);
+        return k < spill_bytes_.size() ? spill_bytes_[k] : u8(xmm_slot_bytes());
+    }
     bool has_tls_ = false;
     mutable i8 allocas_escape_ = -1;
     i32 rsp_delta_ = 0;
@@ -815,8 +919,16 @@ class FuncGen : public FuncAlloc<FuncGen> {
         }
     }
 
-    bool is_tls_addr(Inst* i) const {
+    bool is_tls_addr(const Inst* i) const {
         return i->op == Op::GlobalAddr && i->imm >= 0 && mod_.globals[i->imm].tls;
+    }
+    bool is_got_addr(const Inst* i) const {
+        if (!coff_ || target_os_windows || i->op != Op::GlobalAddr || i->imm < 0) return false;
+        const Global& g = mod_.globals[i->imm];
+        if (g.tls) return false;
+        return g.coff_external_undef
+            || (!elf_vis_hidden_ && !g.coff_internal && !g.name.empty() && g.name[0] != '.'
+                && !g.name.starts_with("__ftl_"));
     }
     static bool is_materializable(Op op) {
 #define FTL_MATERIAL(b) (b(Op::Const) | b(Op::FConst) | b(Op::Alloca) | b(Op::GlobalAddr) | b(Op::StrAddr))
@@ -855,7 +967,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
         } else if (op == Op::MemCopy) {
             s.copy_saved += 2 * (i->imm / 16 - i->imm / 32 - i->imm % 32 / 16);
         } else if (op == Op::Syscall) {
-            s.frame_addr |= asm_kind(i) == AsmOp::FrameAddr;
+            AsmOp k = asm_kind(i);
+            s.frame_addr |= k == AsmOp::FrameAddr || k == AsmOp::VaSaveArea;
         } else {
             ++s.exits;
             if (op == Op::Call && has_stack_args(i)) s.stack_args = true;
@@ -876,7 +989,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
         has_zmm_ |= zmm;
         has_tls_ |= s.tls;
         has_calls_ |= calls;
-        omit_fp_ = opt_ && !s.stack_args && !s.frame_addr && !keep_fp_;
+#if defined(FTL_ABI_WIN64)
+        omit_fp_ = false;
+#else
+        omit_fp_ = opt_ && !s.stack_args && !s.frame_addr && !keep_fp_
+            && !(coff_ && (f_.variadic || !f_.sysv_byval.empty()));
+#endif
         xmm15_alloc_ = !has_zmm_;
         rf_ = &x64_register_file(omit_fp_, xmm15_alloc_);
     }
@@ -947,7 +1065,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 if (i->op == Op::CondBr || i->op == Op::Eq || i->op == Op::Ne) cand_tests_.push_back(i);
                 else if (i->op == Op::Add) cand_adds_.push_back(i);
                 else if (i->op == Op::Store) cand_stores_.push_back({b, k});
-                if (is_materializable(i->op) && !is_tls_addr(i)
+                if (is_materializable(i->op) && !is_tls_addr(i) && !is_got_addr(i)
                     && !(opt_ && i->op == Op::FConst && needs_fp_register(i))
                     && !(opt_ && i->op == Op::Const && needs_gpr_register(i))) {
                     if (!shared_base(i)) [[likely]]
@@ -1234,7 +1352,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return i->id >= shared_from_ && i->id < shared_to_ && (i->op == Op::GlobalAddr || i->op == Op::StrAddr);
     }
     bool is_anchor(const Inst* i) const { return shared_base(i) && i->mem_signed; }
-    bool plain_symbol(Inst* i) const { return i->op == Op::StrAddr || (i->op == Op::GlobalAddr && !is_tls_addr(i)); }
+    bool plain_symbol(Inst* i) const { return i->op == Op::StrAddr || (i->op == Op::GlobalAddr && !is_tls_addr(i) && !is_got_addr(i)); }
     bool only_address(Inst* i, int depth = 0) const {
         for (Inst* u : uses_[i->id]) {
             bool addr = u->ops[0] == i && ((u->op == Op::Load) || (u->op == Op::Store && u->ops[1] != i)
@@ -1936,7 +2054,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (e != u) skip_[e->id] = Fold::Rmw;
     }
     void fold_tls_addresses() {
-        if (!has_tls_ || target_os_windows) return;
+        if (!has_tls_ || target_os_windows || coff_) return;
         auto only_accesses = [&](auto& self, Inst* a) -> bool {
             for (Inst* u : uses_[a->id]) {
                 if (u->ops[0] != a || (u->ops.size() > 1 && u->ops[1] == a)) return false;
@@ -1963,11 +2081,17 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return true;
     }
 
-    static bool has_stack_args(const Inst* call) {
-        if (call->ops.size() <= 6) return false;
+    bool has_stack_args(const Inst* call) const {
+#if defined(FTL_ABI_WIN64)
+        return call_nargs(call) > 4;
+#else
+        if (const auto* cbv = call_byvals(call); cbv && !cbv->empty()) return true;
+        usize na = call_nargs(call);
+        if (na <= 6) return false;
         int gi = 0, fi = 0;
-        for (const Inst* o : call->ops) ++(sse_arg(o->ty) ? fi : gi);
+        for (usize k = 0; k < na; ++k) ++(sse_arg(call->ops[k]->ty) ? fi : gi);
         return gi > 6 || fi > 8;
+#endif
     }
     void compute_scratch_points() {
         scratch_points_.clear();
@@ -2010,8 +2134,13 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     if (skip_[i->ops[2]->id] && skip_[i->ops[2]->id] != Fold::LoadOperand) m |= rdx;
                     break;
                 case Op::Call:
-                case Op::Syscall:
                 case Op::MemCopy: m |= rcx | rdx | (owns_r11(i) ? r11 : 0); break;
+                case Op::Syscall:
+                    m |= rcx | rdx | (owns_r11(i) ? r11 : 0);
+#if defined(FTL_ABI_WIN64)
+                    m |= (1u << RDI) | (1u << RSI);
+#endif
+                    break;
                 case Op::Switch: m |= r11; break;
                 case Op::VOp:
                     if (i->imm & vop_strcmp) {
@@ -2174,11 +2303,18 @@ class FuncGen : public FuncAlloc<FuncGen> {
         }
         if (i->op == Op::Call) {
             int gi = 0, fi = 0;
-            for (Inst* o : i->ops) {
+            usize na = call_nargs(i);
+            const auto* cbv = call_byvals(i);
+            for (usize k = 0; k < na; ++k) {
+                if (find_byval(cbv, k)) continue;
+                Inst* o = i->ops[k];
                 i32 r = next_arg_reg(sse_arg(o->ty), gi, fi);
                 if (r >= 0 && !skip_[o->id] && intervals_[o->id].fixed_hint < 0)
                     intervals_[o->id].fixed_hint = i8(r);
             }
+            if (i->callee && i->callee->is_indirect && !skip_[i->ops.back()->id]
+                && intervals_[i->ops.back()->id].fixed_hint < 0)
+                intervals_[i->ops.back()->id].fixed_hint = i8(R10);
         }
     }
     void arg_hints() {
@@ -2805,11 +2941,28 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (!opt_ || call_positions_.empty()) return;
         const Vec<i32>& c = call_positions_;
         const Vec<Block*>& by_id = f_.blocks;
+        Vec<u8> has_child(intervals_.size(), 0);
+        for (const LiveInterval& iv : intervals_)
+            if (iv.parent >= 0 && usize(iv.parent) < has_child.size()) has_child[usize(iv.parent)] = 1;
+        struct SaveSlot {
+            i32 slot;
+            u8 bytes;
+            Vec<usize> users;
+        };
+        Vec<SaveSlot> pool;
+        auto ranges_disjoint = [](const SmallVec<LiveRange, 1>& a, const SmallVec<LiveRange, 1>& b) -> bool {
+            usize i = 0, j = 0;
+            while (i < a.size() && j < b.size()) {
+                if (a[i].to <= b[j].from) ++i;
+                else if (b[j].to <= a[i].from) ++j;
+                else return false;
+            }
+            return true;
+        };
+        i32 next_save_id = 0;
         for (usize v = 0; v < intervals_.size(); ++v) {
             const LiveInterval& iv = intervals_[v];
             if (!iv.saved || loc_[v] < 0) continue;
-            if (call_saves_.empty()) call_saves_.assign(c.size(), {});
-            i32 slot = n_spills_++;
             usize root = v;
             while (intervals_[root].parent >= 0) root = usize(intervals_[root].parent);
             Inst* x = root < inst_of_.size() ? inst_of_[root] : nullptr;
@@ -2817,23 +2970,53 @@ class FuncGen : public FuncAlloc<FuncGen> {
             if (k && !(k->op == Op::FConst && k->ty == Ty::F64)
                 && !(k->op == Op::Const && !is_xmm(static_cast<Reg>(loc_[v]))) && !shared_base(k))
                 k = nullptr;
+            u8 sb = 8;
+            if (is_xmm(static_cast<Reg>(loc_[v]))) {
+                if (has_zmm_) sb = 64;
+                else if (x) sb = ty_spill_bytes(x->ty);
+                else sb = u8(xmm_slot_bytes());
+            }
             bool no_folded_uses = x && usize(x->id) + 1 < uses_.start.size();
             if (no_folded_uses)
                 for (Inst* u : uses_[x->id]) no_folded_uses &= skip_[u->id] == Fold::None;
+            i32 slot = -1;
+            i32 save_id = -1;
             usize prev = SIZE_MAX;
             i32 stored_in[8];
             int n_stored = 0;
             for (const LiveRange& r : iv.ranges)
                 for (auto it = std::lower_bound(c.begin(), c.end(), r.from); it != c.end() && *it < r.to; ++it) {
+                    if (call_saves_.empty()) call_saves_.assign(c.size(), {});
+                    if (!k && slot < 0) {
+                        save_id = next_save_id++;
+                        for (SaveSlot& ss : pool) {
+                            if (ss.bytes != sb) continue;
+                            bool ok = true;
+                            for (usize u : ss.users)
+                                if (!ranges_disjoint(iv.ranges, intervals_[u].ranges)) {
+                                    ok = false;
+                                    break;
+                                }
+                            if (ok) {
+                                slot = ss.slot;
+                                ss.users.push_back(v);
+                                break;
+                            }
+                        }
+                        if (slot < 0) {
+                            slot = n_spills_++;
+                            pool.push_back({slot, sb, {v}});
+                        }
+                    }
                     usize j = usize(it - c.begin());
                     if (prev != SIZE_MAX && prev + 1 == j && no_folded_uses && call_block_[prev] == call_block_[j]
                         && none_of(uses_[x->id], [&](Inst* u) {
                                return pos_[u->id] > c[prev] && pos_[u->id] <= c[j];
                            }))
                         call_saves_[prev].back().no_reload = true;
-                    call_saves_[j].push_back({k, slot, i8(loc_[v])});
+                    call_saves_[j].push_back({k, slot, save_id, i8(loc_[v]), false, false, sb});
                     prev = j;
-                    if (iv.parent >= 0 || k) continue;
+                    if (iv.parent >= 0 || has_child[v] || k) continue;
                     i32 bj = call_block_[j];
                     bool under = false, have = false;
                     for (int q = 0; q < n_stored; ++q) {
@@ -2859,7 +3042,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return is_fp(second->ty) ? (fp ? XMM1 : XMM0) : fp ? RAX : RDX;
     }
     Inst* call_hi(Inst* c) const {
-        if (!c->callee || !c->callee->reg_ret) return nullptr;
+        if (!c->callee || (!c->callee->reg_ret && !(coff_ && !target_os_windows))) return nullptr;
         for (Inst* u : uses_[c->id])
             if (u->op == Op::CallHi) return u;
         return nullptr;
@@ -2869,10 +3052,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (const Vec<CallSave>* s = saves_at(i))
             for (const CallSave& cs : *s) {
                 if (cs.konst || (cs.dom_saved && !wrap_)) continue;
-                u32& st = save_stamp_[cs.slot - first_save_slot_];
-                if (st == block_stamp_) continue;
-                st = block_stamp_;
-                reg_store(spill_mem(-1 - cs.slot), static_cast<Reg>(cs.reg));
+                u64 key = (u64(block_stamp_) << 32) | u32(cs.save_id);
+                u64& st = save_stamp_[cs.slot - first_save_slot_];
+                if (st == key) continue;
+                st = key;
+                reg_store(spill_mem(-1 - cs.slot), static_cast<Reg>(cs.reg), cs.bytes);
             }
     }
     void restore_after_call(Inst* i) {
@@ -2883,7 +3067,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 if (cs.konst && cs.konst->op == Op::Const) a_.mov_ri(r, cs.konst->imm, cs.konst->ty != Ty::I32);
                 else if (cs.konst && shared_base(cs.konst)) load_base(r, cs.konst);
                 else if (cs.konst) with_mem(pool_ref(cs.konst), [&](const Mem& m) { a_.movsd_rm(r, m); });
-                else reg_load(r, spill_mem(-1 - cs.slot));
+                else reg_load(r, spill_mem(-1 - cs.slot), cs.bytes);
             }
     }
 
@@ -2896,13 +3080,13 @@ class FuncGen : public FuncAlloc<FuncGen> {
         for (const SegEvent& e : seg_at_[i->id]) {
             if (e.kind == SegEvent::End) continue;
             slot_of_[e.v] = loc_[e.v];
-            if (e.kind == SegEvent::Load) reg_load(static_cast<Reg>(e.reg), spill_mem(slot_of_[e.v]));
+            if (e.kind == SegEvent::Load) reg_load(static_cast<Reg>(e.reg), spill_mem(slot_of_[e.v]), slot_bytes(slot_of_[e.v]));
             loc_[e.v] = e.reg;
         }
     }
     void segments_after(Inst* i) {
         for (const SegEvent& e : seg_at_[i->id]) {
-            if (e.kind == SegEvent::Def) reg_store(spill_mem(home_loc_[e.v]), static_cast<Reg>(e.reg));
+            if (e.kind == SegEvent::Def) reg_store(spill_mem(home_loc_[e.v]), static_cast<Reg>(e.reg), slot_bytes(home_loc_[e.v]));
             else if (e.kind == SegEvent::End) loc_[e.v] = slot_of_[e.v];
         }
     }
@@ -2995,12 +3179,212 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return true;
     }
 
+    template <class Local> bool share_disjoint_allocas(Vec<Local>& locals) {
+        usize nb = f_.blocks.size();
+        if (nb <= 2 || nb > 2048) return false;
+        i64 total_bytes = 0;
+        Vec<usize> cand_idx;
+        for (usize li = 0; li < locals.size(); ++li) {
+            const Local& l = locals[li];
+            total_bytes += l.a->imm;
+            if (!l.a->call_copy && l.a->imm >= 32) cand_idx.push_back(li);
+        }
+        if (total_bytes < 512 || cand_idx.size() < 2) return false;
+        std::stable_sort(cand_idx.begin(), cand_idx.end(), [&](usize x, usize y) {
+            i64 sx = locals[x].a->imm, sy = locals[y].a->imm;
+            return sx != sy ? sx > sy : locals[x].a->align() > locals[y].a->align();
+        });
+        if (cand_idx.size() > 128) cand_idx.resize(128);
+        i32 max_bid = 0;
+        for (const Block* b : f_.blocks) max_bid = max(max_bid, b->id);
+        Vec<i32> bidx(usize(max_bid) + 1, -1);
+        for (usize i = 0; i < nb; ++i) bidx[usize(f_.blocks[i]->id)] = i32(i);
+        usize nw = (nb + 63) / 64;
+        UnorderedMap<const Inst*, u32> ascope;
+        if (!f_.has_goto && f_.scope_parent.size() > 1 && !f_.alloca_scopes.empty()) {
+            for (const auto& [ai, sc] : f_.alloca_scopes) ascope[ai] = sc;
+        }
+        struct Cand {
+            usize li;
+            Inst* a;
+            i64 size, al;
+            u32 scope;
+            bool scope_ok;
+            Vec<u64> used, reach;
+        };
+        Vec<Cand> cands;
+        cands.reserve(cand_idx.size());
+        Vec<u32> inst_stamp(usize(f_.next_id), 0);
+        u32 cur_stamp = 0;
+        Vec<Inst*> iwork;
+        Vec<usize> bwork;
+        for (usize li : cand_idx) {
+            Inst* a = locals[li].a;
+            u32 sc = 0;
+            if (auto it = ascope.find(a); it != ascope.end()) sc = it->second;
+            Cand c{li, a, max<i64>(a->imm, 1), max<i64>(a->align(), 1), sc, sc != 0, Vec<u64>(nw, 0), Vec<u64>(nw, 0)};
+            ++cur_stamp;
+            inst_stamp[usize(a->id)] = cur_stamp;
+            iwork.assign(1, a);
+            bool any_use = false;
+            while (!iwork.empty()) {
+                Inst* p = iwork.back();
+                iwork.pop_back();
+                usize pid = usize(p->id);
+                if (pid + 1 >= uses_.start.size()) continue;
+                for (Inst* u : uses_[pid]) {
+                    bool pure_addr = ((u->op == Op::Add || u->op == Op::Sub) && u->ops.size() == 2)
+                                  || u->op == Op::Copy || u->op == Op::Bitcast
+                                  || (u->op == Op::Load && skip_[u->id] == Fold::LoadOperand);
+                    if (pure_addr) {
+                        if (inst_stamp[usize(u->id)] != cur_stamp) {
+                            inst_stamp[usize(u->id)] = cur_stamp;
+                            iwork.push_back(u);
+                        }
+                        continue;
+                    }
+                    if (c.scope_ok && (!u->block || !f_.in_scope_subtree(u->block->scope, c.scope))) c.scope_ok = false;
+                    if (u->block && u->block->id >= 0 && usize(u->block->id) < bidx.size()) {
+                        i32 bi = bidx[usize(u->block->id)];
+                        if (bi >= 0) {
+                            c.used[usize(bi) >> 6] |= u64{1} << (usize(bi) & 63);
+                            any_use = true;
+                        }
+                    }
+                }
+            }
+            if (!any_use) continue;
+            bwork.clear();
+            for (usize w = 0; w < nw; ++w) {
+                u64 bits = c.used[w];
+                c.reach[w] = bits;
+                while (bits) {
+                    usize b = (w << 6) + usize(std::countr_zero(bits));
+                    bwork.push_back(b);
+                    bits &= bits - 1;
+                }
+            }
+            while (!bwork.empty()) {
+                usize bi = bwork.back();
+                bwork.pop_back();
+                for (const Block* s : f_.blocks[bi]->succs) {
+                    if (!s || s->id < 0 || usize(s->id) >= bidx.size()) continue;
+                    i32 si = bidx[usize(s->id)];
+                    if (si < 0) continue;
+                    u64 bit = u64{1} << (usize(si) & 63);
+                    if (!(c.reach[usize(si) >> 6] & bit)) {
+                        c.reach[usize(si) >> 6] |= bit;
+                        bwork.push_back(usize(si));
+                    }
+                }
+            }
+            cands.push_back(std::move(c));
+        }
+        if (cands.size() < 2) return false;
+        struct Slot {
+            Inst* rep;
+            i64 size, al;
+            Vec<usize> members;
+        };
+        Vec<Slot> slots;
+        Vec<Pair<Inst*, usize>> assign;
+        assign.reserve(cands.size());
+        auto pair_disjoint = [&](const Cand& x, const Cand& y) -> bool {
+            if (x.scope_ok && y.scope_ok && f_.scopes_disjoint(x.scope, y.scope)) return true;
+            for (usize w = 0; w < nw; ++w)
+                if ((x.reach[w] & y.used[w]) || (y.reach[w] & x.used[w])) return false;
+            return true;
+        };
+        for (usize ci = 0; ci < cands.size(); ++ci) {
+            const Cand& c = cands[ci];
+            usize best = slots.size();
+            for (usize k = 0; k < slots.size(); ++k) {
+                const Slot& s = slots[k];
+                bool conflict = false;
+                for (usize mi : s.members)
+                    if (!pair_disjoint(cands[mi], c)) {
+                        conflict = true;
+                        break;
+                    }
+                if (conflict) continue;
+                if (best == slots.size()) {
+                    best = k;
+                    continue;
+                }
+                i64 o = slots[best].size;
+                if (bool fits = s.size >= c.size; fits != (o >= c.size) ? fits : fits ? s.size < o : s.size > o)
+                    best = k;
+            }
+            if (best == slots.size()) {
+                slots.push_back({c.a, c.size, c.al, {ci}});
+            } else {
+                Slot& s = slots[best];
+                if (c.al > s.al) s.rep = c.a, s.al = c.al;
+                s.size = max(s.size, c.size);
+                s.members.push_back(ci);
+            }
+            assign.push_back({c.a, best});
+        }
+        if (slots.size() == cands.size()) return false;
+        Vec<i32> state(usize(f_.next_id), 0);
+        for (auto [a, k] : assign) {
+            if (Inst* rep = slots[k].rep; a != rep) {
+                state[usize(a->id)] = INT32_MIN;
+                alloca_off_[usize(a->id)] = rep->id + 1;
+            } else {
+                state[usize(a->id)] = -1 - i32(k);
+            }
+        }
+        usize n = 0;
+        for (Local& l : locals) {
+            i32 st = state[usize(l.a->id)];
+            if (st == INT32_MIN) continue;
+            if (st < 0) l.size = max(l.size, slots[usize(-1 - st)].size);
+            locals[n++] = l;
+        }
+        locals.resize(n);
+        return true;
+    }
+
     void layout_frame() {
+#if defined(FTL_ABI_WIN64)
+        for (Inst* i : fixed_insts_)
+            if (!skip_[i->id] && i->op == Op::Syscall && !is_inline_atomic_op(i)) {
+                used_mask_ |= (RegMask{1} << RDI) | (RegMask{1} << RSI);
+                break;
+            }
+#endif
         for (i8 r : rf_->order[RegisterFile::Int])
             if (rf_->preserved(r) && (used_mask_ >> r & 1)) saved_regs_.push_back(static_cast<Reg>(r));
         i32 n8 = i32(saved_regs_.size()) * 8;
         i32 off = n8;
+#if defined(FTL_ABI_WIN64)
+        saved_xmm_.clear();
+        saved_xmm_off_.clear();
+        {
+            RegMask xused = used_mask_;
+            if (has_vec_ || (used_mask_ & rf_->mask(RegisterFile::Float)))
+                xused |= (RegMask{1} << XMM14) | (RegMask{1} << XMM15);
+            for (i32 r = XMM6; r <= XMM15; ++r)
+                if (xused >> r & 1) saved_xmm_.push_back(static_cast<Reg>(r));
+            if (!saved_xmm_.empty()) {
+                off = (off + 15) & ~15;
+                for (Reg r : saved_xmm_) {
+                    (void)r;
+                    off += 16;
+                    saved_xmm_off_.push_back(-off);
+                }
+            }
+        }
+#endif
         if (ssp_) off += 8, canary_off_ = -off;
+#if !defined(FTL_ABI_WIN64)
+        if (coff_ && f_.variadic) {
+            off = (off + 15) & ~15;
+            off += 176;
+            va_save_off_ = -off;
+        }
+#endif
         alloca_off_.assign(usize(f_.next_id), 0);
         struct Local {
             Inst* a;
@@ -3011,6 +3395,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         for (Inst* i : f_.blocks[0]->insts)
             if (i->op == Op::Alloca) locals.push_back({i, 0, max<i64>(i->imm, 1)}), n_copies += i->call_copy;
         bool shared = n_copies > 1 && !f_.calls_setjmp && share_call_copies(locals);
+        if (!f_.calls_setjmp && locals.size() > 1) shared |= share_disjoint_allocas(locals);
         if (locals.size() > 1) {
             auto uses = [&](const Inst* i) -> i64 {
                 usize id = usize(i->id);
@@ -3034,7 +3419,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
             if (ssp_) std::stable_partition(locals.begin(), locals.end(), [](const Local& l) { return l.size > 8; });
         }
         for (const Local& l : locals) {
-            i64 al = max<i64>(l.a->align(), 1), bytes = shared && l.a->call_copy ? l.size : l.a->imm;
+            i64 al = max<i64>(l.a->align(), 1), bytes = shared && l.size > l.a->imm ? l.size : l.a->imm;
             if (bytes > INT32_MAX - (i64{1} << 24) - al - off)
                 fatal("stack frame of '{}' exceeds 2 GiB", f_.name);
             off = i32((off + bytes + al - 1) / al * al);
@@ -3042,7 +3427,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
         }
         if (shared) [[unlikely]]
             for (Inst* i : f_.blocks[0]->insts)
-                if (i->op == Op::Alloca && alloca_off_[i->id] > 0) alloca_off_[i->id] = alloca_off_[alloca_off_[i->id] - 1];
+                if (i->op == Op::Alloca && alloca_off_[i->id] > 0) {
+                    i32 cur = alloca_off_[i->id] - 1;
+                    while (alloca_off_[cur] > 0) cur = alloca_off_[cur] - 1;
+                    alloca_off_[i->id] = alloca_off_[cur];
+                }
         if (dbg_ && !f_.debug_vars.empty()) [[unlikely]] {
             out_.dbg->var_off.assign(f_.debug_vars.size(), no_var_off);
             Vec<Pair<const Inst*, u32>> by_slot;
@@ -3050,31 +3439,50 @@ class FuncGen : public FuncAlloc<FuncGen> {
             sort(by_slot, [](const auto& x, const auto& y) {
                 return std::less<const Inst*>()(x.first, y.first);
             });
-            for (const Local& l : locals) {
-                auto it = std::lower_bound(by_slot.begin(), by_slot.end(), l.a, [](const auto& x, const Inst* a) {
+            for (Inst* i : f_.blocks[0]->insts) {
+                if (i->op != Op::Alloca) continue;
+                auto it = std::lower_bound(by_slot.begin(), by_slot.end(), i, [](const auto& x, const Inst* a) {
                     return std::less<const Inst*>()(x.first, a);
                 });
-                for (; it != by_slot.end() && it->first == l.a; ++it) out_.dbg->var_off[it->second] = alloca_off_[l.a->id] - 16;
+                for (; it != by_slot.end() && it->first == i; ++it) out_.dbg->var_off[it->second] = alloca_off_[i->id] - 16;
             }
         }
         i32 vec_bytes = xmm_slot_bytes();
         spill_off_.assign(usize(n_spills_), 0);
+        spill_bytes_.assign(usize(n_spills_), 8);
         if (n_spills_ > 0) {
-            Vec<u8> wide(usize(n_spills_), 0);
             Vec<f32> weight(usize(n_spills_), 0.0F);
-            for (usize v = 0; v < intervals_.size() && v < loc_.size(); ++v) {
-                i32 l = loc_[v];
-                if (l >= 0 || l == no_loc || -1 - l >= n_spills_) continue;
-                RegMask a = intervals_[v].allowed;
+            auto record_slot = [&](usize v, i32 l, f32 w) {
+                if (l >= 0 || l == no_loc || -1 - l >= n_spills_) return;
                 usize k = usize(-1 - l);
-                weight[k] += intervals_[v].weight;
-                if (a == 0 || (a >> XMM0) != 0) wide[k] = 1;
-            }
+                weight[k] += w;
+                usize root = v;
+                while (root < intervals_.size() && intervals_[root].parent >= 0) root = usize(intervals_[root].parent);
+                Inst* x = root < inst_of_.size() ? inst_of_[root] : nullptr;
+                u8 b = 8;
+                if (x) {
+                    if (is_xmm_ty(x->ty)) b = has_zmm_ ? 64 : ty_spill_bytes(x->ty);
+                } else if (v < intervals_.size()) {
+                    RegMask a = intervals_[v].allowed;
+                    if (a == 0 || (a >> XMM0) != 0) b = u8(vec_bytes);
+                }
+                if (b > spill_bytes_[k]) spill_bytes_[k] = b;
+            };
+            for (usize v = 0; v < intervals_.size() && v < loc_.size(); ++v)
+                record_slot(v, loc_[v], intervals_[v].weight);
+            for (usize v = 0; v < home_loc_.size(); ++v)
+                record_slot(v, home_loc_[v], 0.0F);
+            for (usize v = 0; v < split_home_.size(); ++v)
+                record_slot(v, split_home_[v], 0.0F);
+            for (usize v = 0; v < def_slot_.size(); ++v)
+                record_slot(v, def_slot_[v], 0.0F);
             for (const Vec<CallSave>& saves : call_saves_)
                 for (const CallSave& cs : saves) {
+                    if (cs.konst || cs.slot < 0) continue;
                     usize k = usize(cs.slot);
                     weight[k] += 2;
-                    if (is_xmm(cs.reg)) wide[k] = 1;
+                    u8 b = cs.bytes ? cs.bytes : (is_xmm(cs.reg) ? u8(vec_bytes) : 8);
+                    if (b > spill_bytes_[k]) spill_bytes_[k] = b;
                 }
             Vec<i32> order;
             for (i32 k = 0; k < n_spills_; ++k) order.push_back(k);
@@ -3083,12 +3491,29 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 return omit_fp_ ? wx < wy : wx > wy;
             });
             for (i32 k : order) {
-                off += wide[k] ? vec_bytes : 8;
+                off += spill_bytes_[k];
                 off = (off + 7) & ~7;
                 spill_off_[k] = -off;
             }
         }
         i32 body = off - n8;
+#if defined(FTL_ABI_WIN64)
+        // Reserve 128-byte internal scratch area inside the frame (replaces SysV red zone / TEB slots)
+        off = (off + 15) & ~15;
+        park_base_ = -off;
+        off += 128;
+        // Reserve Win64 32-byte home space + max outgoing stack args at the bottom of the frame
+        out_arg_bytes_ = 0;
+        if (has_calls_) {
+            usize max_args = 4;
+            for (const Block* b : f_.blocks)
+                for (const Inst* i : b->insts)
+                    if (i->op == Op::Call) max_args = max(max_args, call_nargs(i));
+            out_arg_bytes_ = i32(max_args * 8);
+            off += out_arg_bytes_;
+        }
+        body = off - n8;
+#endif
         if (omit_fp_) {
             i32 frame = body > 0 ? ((body + 7) & ~7) + 8 : 0;
             if (has_calls_)
@@ -3103,17 +3528,17 @@ class FuncGen : public FuncAlloc<FuncGen> {
 
     static bool is_xmm_ty(Ty t) { return t == Ty::F64 || t == Ty::F32 || is_vec_ty(t); }
     static bool is_fp(Ty t) { return t == Ty::F64 || t == Ty::F32; }
-    static bool sse_arg(Ty t) { return is_fp(t) || t == Ty::V128; }
+    static bool sse_arg(Ty t) { return is_fp(t) || t == Ty::V128 || t == Ty::V256; }
     static u8 ss_sd(Ty t) { return t == Ty::F32 ? 0xF3 : 0xF2; }
     void load_promoted(const Vec<Pair<i32, i8>>& loads) {
-        for (auto& [v, r] : loads) reg_load(static_cast<Reg>(r), spill_mem(home_loc_[v]));
+        for (auto& [v, r] : loads) reg_load(static_cast<Reg>(r), spill_mem(home_loc_[v]), slot_bytes(home_loc_[v]));
     }
-    void reg_load(Reg r, const Mem& m) {
-        if (is_xmm(r)) xmm_load(r, m);
+    void reg_load(Reg r, const Mem& m, u8 bytes = 0) {
+        if (is_xmm(r)) xmm_load_n(r, m, bytes ? bytes : u8(xmm_slot_bytes()));
         else a_.mov_rm(r, m, true);
     }
-    void reg_store(const Mem& m, Reg r) {
-        if (is_xmm(r)) xmm_store(m, r);
+    void reg_store(const Mem& m, Reg r, u8 bytes = 0) {
+        if (is_xmm(r)) xmm_store_n(m, r, bytes ? bytes : u8(xmm_slot_bytes()));
         else a_.mov_mr(m, r, 8);
     }
     struct KeepStored {
@@ -3122,24 +3547,28 @@ class FuncGen : public FuncAlloc<FuncGen> {
         bool live = a.code.size() == a.xstored_end;
         ~KeepStored() { if (live && written != a.xstored_reg) a.xstored_end = a.code.size(); }
     };
-    bool in_stored_reg(const Mem& m) const { return a_.code.size() == a_.xstored_end && m == a_.xstored; }
-    void xmm_load(Reg r, const Mem& m) {
-        if (a_.code.size() == a_.xstored_end && m == a_.xstored) {
+    bool in_stored_reg(const Mem& m, u8 bytes = 0) const {
+        return a_.code.size() == a_.xstored_end && m == a_.xstored && a_.xstored_bytes >= bytes;
+    }
+    void xmm_load(Reg r, const Mem& m) { xmm_load_n(r, m, u8(xmm_slot_bytes())); }
+    void xmm_store(const Mem& m, Reg r) { xmm_store_n(m, r, u8(xmm_slot_bytes())); }
+    void xmm_load_n(Reg r, const Mem& m, u8 bytes) {
+        if (in_stored_reg(m, bytes)) {
             if (r != a_.xstored_reg) xmm_copy(r, a_.xstored_reg);
             return;
         }
         KeepStored keep{a_, r};
-        if (has_zmm_) a_.vmovdqu64_rm(r, m);
-        else if (has_ymm_) a_.vmovdqu_rm(r, m, true);
-        else if (has_vec_) a_.movups_rm(r, m);
+        if (bytes >= 64 || r >= ZMM16) a_.vmovdqu64_rm(r, m);
+        else if (bytes >= 32) a_.vmovdqu_rm(r, m, true);
+        else if (bytes >= 16) a_.movups_rm(r, m);
         else a_.movsd_rm(r, m);
     }
-    void xmm_store(const Mem& m, Reg r) {
-        if (has_zmm_) a_.vmovdqu64_mr(m, r);
-        else if (has_ymm_) a_.vmovdqu_mr(m, r, true);
-        else if (has_vec_) a_.movups_mr(m, r);
+    void xmm_store_n(const Mem& m, Reg r, u8 bytes) {
+        if (bytes >= 64 || r >= ZMM16) a_.vmovdqu64_mr(m, r);
+        else if (bytes >= 32) a_.vmovdqu_mr(m, r, true);
+        else if (bytes >= 16) a_.movups_mr(m, r);
         else a_.movsd_mr(m, r);
-        if (m.base != NoReg) a_.xstored = m, a_.xstored_reg = r, a_.xstored_end = a_.code.size();
+        if (m.base != NoReg) a_.xstored = m, a_.xstored_reg = r, a_.xstored_end = a_.code.size(), a_.xstored_bytes = bytes;
     }
 
     void xmm_copy(Reg d, Reg s) {
@@ -3213,7 +3642,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
     bool is_imm32(Inst* v) const { return v->op == Op::Const && fits_i32(v->imm); }
     static constexpr i32 sym_placeholder = INT32_MAX;
     bool is_sym_imm(Inst* v) const {
-        return (v->op == Op::GlobalAddr || v->op == Op::StrAddr) && skip_[v->id] == Fold::Remat && !pie_ && !(has_tls_ && is_tls_addr(v));
+        if (coff_ || target_os_windows || pie_) return false;
+        return (v->op == Op::GlobalAddr || v->op == Op::StrAddr) && skip_[v->id] == Fold::Remat && !(has_tls_ && is_tls_addr(v));
     }
     void sym_imm_reloc(Inst* v, i64 addend = 0) {
         bool local = v->op == Op::GlobalAddr && v->imm < 0;
@@ -3458,6 +3888,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
             Inst* idx = y;
             u8 scale = lea_index(idx);
             if (skip_[idx->id] == Fold::LowBits) idx = idx->ops[0];
+            if ((coff_ || target_os_windows) && b.sym >= 0 && !b.tls) {
+                b.m = Mem{materialize_addr(b, scratch), NoReg, 1, 0};
+                b.sym = -1;
+            }
             b.m.index = in_reg(idx) ? reg_of(idx) : get_gpr(idx, fast_tmp_ != NoReg ? fast_gpr_ : gpr_tmp());
             b.m.scale = scale;
             return b;
@@ -3598,7 +4032,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
             else if (is_xmm(s)) a_.movq_rx(r, s);
             else a_.mov_rr(r, s, true);
         } else {
-            if (is_xmm(r)) xmm_load(r, spill_mem(l));
+            if (is_xmm(r)) xmm_load_n(r, spill_mem(l), slot_bytes(l));
             else a_.mov_rm(r, spill_mem(l), w);
         }
     }
@@ -3647,7 +4081,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
             if (is_xmm(d)) xmm_copy(d, computed);
             else a_.mov_rr(d, computed, true);
         } else {
-            if (is_xmm(computed)) xmm_store(spill_mem(l), computed);
+            if (is_xmm(computed)) xmm_store_n(spill_mem(l), computed, slot_bytes(l));
             else a_.mov_mr(spill_mem(l), computed, 8);
         }
     }
@@ -3773,8 +4207,19 @@ class FuncGen : public FuncAlloc<FuncGen> {
         for (auto [at, to] : pos_fix_) a_.patch32(at, u32(i64(to) - i64(at + 4)));
         for (const TableFix& tf : table_fix_) {
             i64 to = i64(block_pos_[jump_target_[tf.target->id]->id]);
-            if (pie_) a_.patch64(tf.at, u64(to - i64(tf.base)));
-            else out_.abs.push_back({u32(tf.at), -1, to, false, false, false, false, true});
+            if (coff_ || target_os_windows)
+                a_.patch32(tf.at, u32(to - i64(tf.base)));
+            else if (pie_)
+                a_.patch64(tf.at, u64(to - i64(tf.base)));
+            else
+                out_.abs.push_back({u32(tf.at), -1, to, false, false, false, false, true});
+        }
+        for (const RoTableFix& rt : ro_table_fix_) {
+            FuncCode::RoJumpTable tbl;
+            tbl.lea_at = u32(rt.lea_disp);
+            tbl.targets.reserve(rt.targets.size());
+            for (Block* t : rt.targets) tbl.targets.push_back(u32(block_pos_[jump_target_[t->id]->id]));
+            out_.ro_jtables.push_back(std::move(tbl));
         }
     }
 
@@ -3970,8 +4415,20 @@ class FuncGen : public FuncAlloc<FuncGen> {
         for (CallFix& c : out_.calls) c.at = map(c.at);
         for (const TableFix& tf : table_fix_) {
             i64 to_pos = i64(new_label[label_of[jump_target_[tf.target->id]->id]]);
-            if (pie_) a_.patch64(map(tf.at), u64(to_pos - i64(map(tf.base))));
-            else out_.abs.push_back({u32(map(tf.at)), -1, to_pos, false, false, false, false, true});
+            if (coff_ || target_os_windows)
+                a_.patch32(map(tf.at), u32(to_pos - i64(map(tf.base))));
+            else if (pie_)
+                a_.patch64(map(tf.at), u64(to_pos - i64(map(tf.base))));
+            else
+                out_.abs.push_back({u32(map(tf.at)), -1, to_pos, false, false, false, false, true});
+        }
+        for (const RoTableFix& rt : ro_table_fix_) {
+            FuncCode::RoJumpTable tbl;
+            tbl.lea_at = u32(map(rt.lea_disp));
+            tbl.targets.reserve(rt.targets.size());
+            for (Block* t : rt.targets)
+                tbl.targets.push_back(u32(new_label[label_of[jump_target_[t->id]->id]]));
+            out_.ro_jtables.push_back(std::move(tbl));
         }
     }
 
@@ -4195,13 +4652,13 @@ class FuncGen : public FuncAlloc<FuncGen> {
             if (fp) xmm_copy(d, s);
             else a_.mov_rr(d, s, true);
         } else if (m.dst >= 0) {
-            if (fp) xmm_load(static_cast<Reg>(m.dst), loc_mem(m.src));
+            if (fp) xmm_load_n(static_cast<Reg>(m.dst), loc_mem(m.src), slot_bytes(m.src));
             else a_.mov_rm(static_cast<Reg>(m.dst), loc_mem(m.src), true);
         } else if (m.src >= 0) {
-            if (fp) xmm_store(loc_mem(m.dst), static_cast<Reg>(m.src));
+            if (fp) xmm_store_n(loc_mem(m.dst), static_cast<Reg>(m.src), slot_bytes(m.dst));
             else a_.mov_mr(loc_mem(m.dst), static_cast<Reg>(m.src), 8);
         } else {
-            i32 bytes = !fp ? 8 : xmm_slot_bytes();
+            i32 bytes = !fp ? 8 : i32(min(slot_bytes(m.src), slot_bytes(m.dst)));
             Mem sm = loc_mem(m.src), dm = loc_mem(m.dst);
             Reg t = scratch1();
             for (i32 k = 0; k < bytes; k += 8) {
@@ -4278,6 +4735,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
             case AsmOp::Barrier: fence_bytes(k); break;
             case AsmOp::Trap: a_.ud2(); return;
             case AsmOp::FrameAddr: a_.mov_rr(RAX, RBP, true); return;
+            case AsmOp::VaSaveArea: a_.lea(RAX, frame_mem(va_save_off_), true); return;
             case AsmOp::Blob: {
                 const String& s = mod_.strings[size & ~asm_blob_dual];
                 usize from = 0, to = s.size();
@@ -4326,7 +4784,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 bytes({0x0F, 0x94, 0xC0, 0x0F, 0xB6, 0xC0});
                 a_.mov_rr(RBX, R11, true);
                 return;
+#if defined(FTL_ABI_WIN64)
+            case AsmOp::ThreadPtr: a_.rm({0x8B}, RAX, Mem{NoReg, NoReg, 1, 0x30}, true, false, 0x65); return;
+#else
             case AsmOp::ThreadPtr: a_.rm({0x8B}, RAX, tcb_self, true, false, tcb_prefix); return;
+#endif
             case AsmOp::ReturnAddr: a_.mov_rm(RAX, frame_mem(8), true); return;
             case AsmOp::Fenv: {
                 static constexpr u8 enc[8][3] = {{0x0F, 0xAE, 0x1F}, {0x0F, 0xAE, 0x17}, {0xD9, 0x3F, 0x90},
@@ -4479,18 +4941,41 @@ class FuncGen : public FuncAlloc<FuncGen> {
         for (Inst* i : f_.blocks[0]->insts)
             if (i->op == Op::Arg) args.push_back(i);
         Vec<RegMove> rr;
-        int gi = 0, fi = 0, si = 0;
+        int gi = 0, fi = 0;
+        i32 stack_off = 0;
         Vec<Pair<Inst*, Reg>> to_spill;
-        Vec<Pair<Inst*, i32>> from_stack;
+        struct StackIn {
+            Inst* arg;
+            i32 off;
+            bool byval;
+        };
+        Vec<StackIn> from_stack;
+        const auto* fbv = (coff_ && !f_.sysv_byval.empty()) ? &f_.sysv_byval : nullptr;
         for (i64 k = 0; k < i64(f_.params.size()); ++k) {
-            bool fp = sse_arg(f_.params[k]);
-            Reg src = next_arg_reg(fp, gi, fi);
             Inst* arg = nullptr;
             for (Inst* x : args)
                 if (x->imm == k) arg = x;
+            if (const auto* bv = find_byval(fbv, usize(k))) {
+                i32 al = max<i32>(8, min<i32>(bv->align, 16));
+                stack_off = (stack_off + al - 1) & ~(al - 1);
+                if (arg && loc_[arg->id] != no_loc) from_stack.push_back({arg, 16 + stack_off, true});
+                stack_off += (i32(bv->bytes) + 7) & ~7;
+                continue;
+            }
+            bool fp = sse_arg(f_.params[k]);
+            Reg src = next_arg_reg(fp, gi, fi);
             if (src == NoReg) {
-                if (arg && loc_[arg->id] != no_loc) from_stack.push_back({arg, 16 + 8 * si});
-                ++si;
+#if defined(FTL_ABI_WIN64)
+                if (arg && loc_[arg->id] != no_loc) from_stack.push_back({arg, 48 + stack_off, false});
+                stack_off += 8;
+#else
+                Ty pt = f_.params[k];
+                i32 al = (pt == Ty::V128 || pt == Ty::V2F64 || pt == Ty::V256) ? 16 : 8;
+                i32 sz = pt == Ty::V256 ? 32 : (pt == Ty::V128 || pt == Ty::V2F64) ? 16 : 8;
+                stack_off = (stack_off + al - 1) & ~(al - 1);
+                if (arg && loc_[arg->id] != no_loc) from_stack.push_back({arg, 16 + stack_off, false});
+                stack_off += sz;
+#endif
                 continue;
             }
             if (!arg || loc_[arg->id] == no_loc) continue;
@@ -4502,28 +4987,56 @@ class FuncGen : public FuncAlloc<FuncGen> {
         }
         for (auto& [arg, src] : to_spill) finish(arg, src);
         RegMask held = 0, xheld = 0, xlate = 0;
+#if defined(FTL_ABI_WIN64)
+        for (usize k = 0; k < min<usize>(f_.params.size(), 4); ++k)
+            if (!sse_arg(f_.params[k])) held |= RegMask{1} << sysv.int_args[k];
+#else
         for (int k = 0; k < gi; ++k) held |= RegMask{1} << sysv.int_args[k];
+#endif
         for (Inst* x : args)
             if (loc_[x->id] >= 0) {
                 held |= RegMask{1} << loc_[x->id];
                 if (is_xmm(static_cast<Reg>(loc_[x->id]))) {
                     xheld |= RegMask{1} << loc_[x->id];
                     bool on_stack = false;
-                    for (auto& [a, off] : from_stack) on_stack |= a == x;
+                    for (auto& s : from_stack) on_stack |= s.arg == x;
                     if (!on_stack) xlate |= RegMask{1} << loc_[x->id];
                 }
             }
         Reg es = NoReg;
+#if defined(FTL_ABI_WIN64)
+        for (Reg r : {R11, R10, RAX, RCX, RDX, R8, R9})
+            if (!(held >> r & 1)) {
+                es = r;
+                break;
+            }
+        if (es == NoReg)
+            for (Reg r : saved_regs_)
+                if (!(held >> r & 1)) {
+                    es = r;
+                    break;
+                }
+#else
         for (Reg r : {R11, R10, RAX, RCX, RDX, RSI, RDI, R8, R9})
             if (!(held >> r & 1)) {
                 es = r;
                 break;
             }
+#endif
         if (es == NoReg) fatal("internal: no scratch register for the argument moves in {}", codegen_fn);
         reg_moves(rr, es, xheld, xlate);
-        for (auto& [arg, off] : from_stack) {
-            Reg d = dest(arg, es);
-            if (is_xmm(d)) a_.movsd_rm(d, frame_mem(off));
+        Reg xes = XMM15;
+        for (i8 r : rf_->order[RegisterFile::Float])
+            if (!(xheld >> r & 1)) {
+                xes = static_cast<Reg>(r);
+                break;
+            }
+        for (auto& [arg, off, byval] : from_stack) {
+            Reg d = dest(arg, !byval && is_xmm_ty(arg->ty) ? xes : es);
+            if (byval) a_.lea(d, frame_mem(off), true);
+            else if (arg->ty == Ty::V256) a_.vmovdqu_rm(d, frame_mem(off), true);
+            else if (arg->ty == Ty::V128 || arg->ty == Ty::V2F64) a_.movups_rm(d, frame_mem(off));
+            else if (is_xmm(d)) a_.movsd_rm(d, frame_mem(off));
             else a_.mov_rm(d, frame_mem(off), true);
             finish(arg, d);
         }
@@ -5159,34 +5672,71 @@ class FuncGen : public FuncAlloc<FuncGen> {
             a_.alu_ri(Alu::Cmp, index_reg, i32(jt.range - 1), w);
             jump_block(CA, jump_target_[jt.dflt->id]);
         }
-        usize table_disp;
-        if (pie_) {
-            Reg t = index_reg != R11 ? R11 : base_tmp(Mem{R11, NoReg, 1, 0});
+        if (coff_ && !target_os_windows) {
+            Reg tmp = index_reg == RAX ? RCX : RAX;
+            a_.push(tmp);
             a_.rip_rel = true;
-            a_.lea(t, Mem{NoReg, NoReg, 1, 0});
+            a_.lea(tmp, Mem{NoReg, NoReg, 1, 0}, true);
             a_.rip_rel = false;
-            table_disp = a_.last_abs_disp;
-            a_.alu_rm(Alu::Add, t, Mem{t, index_reg, 8, 0}, true);
-            if (base_saved_) a_.mov_rr(R11, exchange(t, R11), true);
-            release_base_tmp();
-            a_.rr({0xFF}, 4, t, false);
+            usize lea_disp = a_.last_abs_disp;
+            a_.rm({0x63}, R11, Mem{tmp, index_reg, 4, 0}, true);
+            a_.alu_rr(Alu::Add, R11, tmp, true);
+            a_.pop(tmp);
+            a_.rr({0xFF}, 4, R11, false);
+            table_jmp_end_ = 0;
+            table_jmp_abs_ = u32(out_.abs.size());
+            ro_table_fix_.push_back({lea_disp, jt.targets});
+        } else if (coff_ || target_os_windows) {
+            Reg tmp = index_reg == RAX ? RCX : RAX;
+            a_.push(tmp);
+            a_.rip_rel = true;
+            a_.lea(tmp, Mem{NoReg, NoReg, 1, 0}, true);
+            a_.rip_rel = false;
+            usize lea_disp = a_.last_abs_disp;
+            usize lea_end = a_.here();
+            a_.rm({0x63}, R11, Mem{tmp, index_reg, 4, 0}, true);
+            a_.alu_rr(Alu::Add, R11, tmp, true);
+            a_.pop(tmp);
+            a_.rr({0xFF}, 4, R11, false);
+            table_jmp_end_ = 0;
+            table_jmp_abs_ = u32(out_.abs.size());
+            while (a_.pos() % 4) a_.byte(0xCC);
+            usize table = a_.pos();
+            a_.patch32(lea_disp, u32(i64(table) - i64(lea_end)));
+            for (Block* t : jt.targets) {
+                table_fix_.push_back({a_.pos(), table, jump_target_[t->id]});
+                a_.u32le(0);
+            }
         } else {
-            a_.rm({0xFF}, 4, Mem{NoReg, index_reg, 8, 0}, false);
-            table_disp = a_.last_abs_disp;
-        }
-        table_jmp_end_ = a_.here();
-        table_jmp_abs_ = u32(out_.abs.size()) + 1;
-        usize pad = a_.pos();
-        while (a_.pos() % 8) a_.byte(0xCC);
-        usize table = a_.pos();
-        table_pads_.push_back({pad, table});
-        out_.abs.push_back(
-            {static_cast<u32>(table_disp), -1, i64(table), false, false, false, false, true, pie_}
-        );
-        for (Block* t : jt.targets) {
-            table_fix_.push_back({a_.pos(), table, jump_target_[t->id]});
-            a_.u32le(0);
-            a_.u32le(0);
+            usize table_disp;
+            if (pie_) {
+                Reg t = index_reg != R11 ? R11 : base_tmp(Mem{R11, NoReg, 1, 0});
+                a_.rip_rel = true;
+                a_.lea(t, Mem{NoReg, NoReg, 1, 0});
+                a_.rip_rel = false;
+                table_disp = a_.last_abs_disp;
+                a_.alu_rm(Alu::Add, t, Mem{t, index_reg, 8, 0}, true);
+                if (base_saved_) a_.mov_rr(R11, exchange(t, R11), true);
+                release_base_tmp();
+                a_.rr({0xFF}, 4, t, false);
+            } else {
+                a_.rm({0xFF}, 4, Mem{NoReg, index_reg, 8, 0}, false);
+                table_disp = a_.last_abs_disp;
+            }
+            table_jmp_end_ = a_.here();
+            table_jmp_abs_ = u32(out_.abs.size()) + 1;
+            usize pad = a_.pos();
+            while (a_.pos() % 8) a_.byte(0xCC);
+            usize table = a_.pos();
+            table_pads_.push_back({pad, table});
+            out_.abs.push_back(
+                {static_cast<u32>(table_disp), -1, i64(table), false, false, false, false, true, pie_}
+            );
+            for (Block* t : jt.targets) {
+                table_fix_.push_back({a_.pos(), table, jump_target_[t->id]});
+                a_.u32le(0);
+                a_.u32le(0);
+            }
         }
     }
     struct TableFix {
@@ -5194,6 +5744,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
         Block* target;
     };
     Vec<TableFix> table_fix_;
+    struct RoTableFix {
+        usize lea_disp;
+        Vec<Block*> targets;
+    };
+    Vec<RoTableFix> ro_table_fix_;
 
     void cond_branch(Inst* br, Block* next) {
         branch_from_ = br->block;
@@ -5332,6 +5887,31 @@ class FuncGen : public FuncAlloc<FuncGen> {
             if (dbg_) [[unlikely]] cfi_saved(k + 1, 0);
         }
         grow_frame(i32(frame_size_));
+#if defined(FTL_ABI_WIN64)
+        for (usize k = 0; k < saved_xmm_.size(); ++k)
+            a_.movups_mr(Mem{RBP, NoReg, 1, saved_xmm_off_[k]}, saved_xmm_[k]);
+        if (f_.variadic) {
+            // Home Win64 register args into caller's 32-byte shadow space for va_start
+            a_.mov_mr(Mem{RBP, NoReg, 1, 16}, RCX, 8);
+            a_.mov_mr(Mem{RBP, NoReg, 1, 24}, RDX, 8);
+            a_.mov_mr(Mem{RBP, NoReg, 1, 32}, R8, 8);
+            a_.mov_mr(Mem{RBP, NoReg, 1, 40}, R9, 8);
+        }
+#else
+        if (coff_ && f_.variadic) {
+            a_.mov_mr(Mem{RBP, NoReg, 1, va_save_off_ + 0}, RDI, 8);
+            a_.mov_mr(Mem{RBP, NoReg, 1, va_save_off_ + 8}, RSI, 8);
+            a_.mov_mr(Mem{RBP, NoReg, 1, va_save_off_ + 16}, RDX, 8);
+            a_.mov_mr(Mem{RBP, NoReg, 1, va_save_off_ + 24}, RCX, 8);
+            a_.mov_mr(Mem{RBP, NoReg, 1, va_save_off_ + 32}, R8, 8);
+            a_.mov_mr(Mem{RBP, NoReg, 1, va_save_off_ + 40}, R9, 8);
+            a_.rr({0x84}, RAX, RAX, false, true);
+            usize skip_fp = a_.jcc(CE);
+            for (int k = 0; k < 8; ++k)
+                a_.movups_mr(Mem{RBP, NoReg, 1, va_save_off_ + 48 + k * 16}, static_cast<Reg>(XMM0 + k));
+            pos_fix_.push_back({skip_fp, a_.pos()});
+        }
+#endif
         if (ssp_) {
             a_.rm({0x8B}, R11, tcb_canary, true, false, tcb_prefix);
             a_.mov_mr(frame_mem(canary_off_), R11, 8);
@@ -5357,7 +5937,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (target_os_windows && n > page - 16) a_.alu_mi(Alu::Cmp, Mem{RSP, NoReg, 1, 0}, 0, false);
     }
     void epilogue() {
-        leave_avx();
+        if (f_.ret_ty != Ty::V256) leave_avx();
         if (framed_) leave_frame();
         a_.ret();
         if (dbg_) [[unlikely]] cfi_frame(framed_);
@@ -5372,6 +5952,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
             restore();
             return;
         }
+#if defined(FTL_ABI_WIN64)
+        for (usize k = saved_xmm_.size(); k-- > 0;)
+            a_.movups_rm(saved_xmm_[k], Mem{RBP, NoReg, 1, saved_xmm_off_[k]});
+#endif
         if (!saved_regs_.empty()) a_.lea(RSP, Mem{RBP, NoReg, 1, -i32(saved_regs_.size()) * 8});
         else a_.mov_rr(RSP, RBP, true);
         pop_saved();
@@ -5380,7 +5964,13 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
     static inline const ThinVec<Function*> no_table_;
     bool tail_call(const Inst* c) const {
-        if ((!opt_ && !o0_tail(c)) || c->op != Op::Call || !c->callee || has_stack_args(c)) return false;
+#if defined(FTL_ABI_WIN64)
+        (void)c;
+        return false;
+#else
+        if ((!opt_ && !o0_tail(c)) || c->op != Op::Call || !c->callee || c->callee->is_indirect || c->callee->variadic
+            || has_stack_args(c))
+            return false;
         const Vec<Inst*>& in = c->block->insts;
         usize n = in.size();
         const Inst* hi = n >= 3 && in[n - 2]->op == Op::CallHi && in[n - 2]->ops[0] == c ? in[n - 2] : nullptr;
@@ -5400,6 +5990,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (r->op != Op::Ret || r->ops.size() > vals || (!r->ops.empty() && r->ops.size() != vals)) return false;
         if (!r->ops.empty() && (r->ops[0] != c || (hi && r->ops[1] != hi))) return false;
         return tail_frame_ok(c);
+#endif
     }
     bool jumped(const Inst* prev, const Block* b) const {
         if (!prev || prev->block != b) return false;
@@ -5611,7 +6202,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         switch (i->op) {
             case Op::Alloca:
             case Op::StrAddr: return true;
-            case Op::GlobalAddr: return !is_tls_addr(i);
+            case Op::GlobalAddr: return !is_tls_addr(i) && !is_got_addr(i);
             default: return false;
         }
     }
@@ -5624,7 +6215,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
     Vec<usize> emit_fast_exit() {
         Vec<usize> fix;
-        if (!opt_ || (omit_fp_ && saved_regs_.empty())) return fix;
+#if defined(FTL_ABI_WIN64)
+        return fix;
+#else
+        if (!opt_ || (omit_fp_ && saved_regs_.empty())
+            || (coff_ && (f_.variadic || !f_.sysv_byval.empty() || f_.sysv_ret.nwords > 1)))
+            return fix;
         usize nb = f_.blocks.size();
         struct Step {
             Inst* i;
@@ -5808,6 +6404,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         fast_tmp_ = fast_xs_ = NoReg;
         for (const Inst*& z : zext_bools_) z = nullptr;
         return fix;
+#endif
     }
 
     static bool is_alu(Op op) {
@@ -6213,7 +6810,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return op == 0x46 ? u8(0x06) : op == 0x38 || op == 0x39 ? u8(op - 0x20) : op;
     }
     void vex_encoded_mem(i64 enc, int reg, int vvvv, const Mem& m, int is4 = -1) {
-        if (!(enc & vop_rev) && in_stored_reg(m)) return vex_encoded(enc, reg, vvvv, a_.xstored_reg, is4);
+        if (!(enc & vop_rev) && in_stored_reg(m, (enc & vop_l256) ? 32 : 16))
+            return vex_encoded(enc, reg, vvvv, a_.xstored_reg, is4);
         KeepStored keep{a_, (enc & vop_rev) && m == a_.xstored ? int(a_.xstored_reg) : reg};
         a_.vex_rm(vex_map(enc), vex_pp(enc), vex_op(enc), reg, vvvv, m, enc & vop_l256, enc & vop_w);
         if (is4 >= 0) a_.byte(u8((is4 & 15) << 4));
@@ -7000,16 +7598,24 @@ class FuncGen : public FuncAlloc<FuncGen> {
     bool tmp_saved_ = false;
     bool nested_sym_ = false;
 
-    static Mem tmp_park() { return red_zone(park_xmm_tmp); }
+    Mem tmp_park() const { return red_zone(park_xmm_tmp); }
     Reg quiet_xmm() const {
         for (i8 r : rf_->order[RegisterFile::Float])
-            if (r >= XMM8 && r <= XMM13 && !(used_mask_ >> r & 1)) return static_cast<Reg>(r);
+            if (r >= XMM8 && r <= XMM13 && !(used_mask_ >> r & 1)
+#if defined(FTL_ABI_WIN64)
+                && xmm_allowed_scratch(r)
+#endif
+            ) return static_cast<Reg>(r);
         return NoReg;
     }
     Reg park_xmm(RegMask busy, i32 park, bool& saved) {
         const Vec<i8>& fl = rf_->order[RegisterFile::Float];
         for (usize k = fl.size(); k-- > 0;)
-            if (i8 r = fl[k]; !(busy >> r & 1)) {
+            if (i8 r = fl[k]; !(busy >> r & 1)
+#if defined(FTL_ABI_WIN64)
+                && xmm_allowed_scratch(r)
+#endif
+            ) {
                 saved = true;
                 xmm_store(red_zone(park), static_cast<Reg>(r));
                 return static_cast<Reg>(r);
@@ -7027,7 +7633,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
         i32 p = pos_[cur_inst_->id];
         const Vec<i8>& fl = rf_->order[RegisterFile::Float];
         for (usize k = fl.size(); k-- > 0;)
-            if (i8 r = fl[k]; !(busy >> r & 1) && reg_free_in(r, p - 1, p + 1)) return tmp_xmm_ = static_cast<Reg>(r);
+            if (i8 r = fl[k]; !(busy >> r & 1)
+#if defined(FTL_ABI_WIN64)
+                && xmm_allowed_scratch(r)
+#endif
+                && reg_free_in(r, p - 1, p + 1)) return tmp_xmm_ = static_cast<Reg>(r);
         if ((tmp_xmm_ = park_xmm(busy, park_xmm_tmp, tmp_saved_)) != NoReg) return tmp_xmm_;
         fatal("internal: no xmm temporary");
     }
@@ -7050,6 +7660,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
         for (usize k = fl.size(); k-- > 0;) {
             i8 r = fl[k];
             if (busy >> r & 1) continue;
+#if defined(FTL_ABI_WIN64)
+            if (!xmm_allowed_scratch(r)) continue;
+#endif
             if (call || (!opt_ && !(used_mask_ >> r & 1))) return tmp_xs_ = static_cast<Reg>(r);
             build_occupancy();
             if (reg_free_in(r, p - 1, p + 1)) return tmp_xs_ = static_cast<Reg>(r);
@@ -7066,7 +7679,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
         const Vec<i8>& fl = rf_->order[RegisterFile::Float];
         RegMask busy = edge_busy_ | (avoid != NoReg ? RegMask{1} << avoid : 0);
         for (usize k = fl.size(); k-- > 0;)
-            if (i8 r = fl[k]; !(busy >> r & 1) && reg_free_in(r, lo1, hi1) && reg_free_in(r, lo2, hi2))
+            if (i8 r = fl[k]; !(busy >> r & 1)
+#if defined(FTL_ABI_WIN64)
+                && xmm_allowed_scratch(r)
+#endif
+                && reg_free_in(r, lo1, hi1) && reg_free_in(r, lo2, hi2))
                 return static_cast<Reg>(r);
         return park_xmm(busy, park, saved);
     }
@@ -7078,7 +7695,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (cur_inst_) busy |= busy_regs();
         const Vec<i8>& fl = rf_->order[RegisterFile::Float];
         for (usize k = fl.size(); k-- > 0;)
-            if (i8 r = fl[k]; !(busy >> r & 1)) return static_cast<Reg>(r);
+            if (i8 r = fl[k]; !(busy >> r & 1)
+#if defined(FTL_ABI_WIN64)
+                && xmm_allowed_scratch(r)
+#endif
+            ) return static_cast<Reg>(r);
         busy = moves | late;
         if (cur_inst_) {
             if (cur_inst_->op == Op::Call || cur_inst_->op == Op::Syscall) busy |= arg_regs(cur_inst_);
@@ -7087,12 +7708,16 @@ class FuncGen : public FuncAlloc<FuncGen> {
             if (tmp_xs_ != NoReg) busy |= RegMask{1} << tmp_xs_;
         }
         for (usize k = fl.size(); k-- > 0;)
-            if (i8 r = fl[k]; !(busy >> r & 1)) return static_cast<Reg>(r);
+            if (i8 r = fl[k]; !(busy >> r & 1)
+#if defined(FTL_ABI_WIN64)
+                && xmm_allowed_scratch(r)
+#endif
+            ) return static_cast<Reg>(r);
         fatal("internal: no xmm register for a move cycle in {}", codegen_fn);
     }
     Reg tmp_gpr_ = NoReg;
     bool gpr_saved_ = false;
-    static Mem gpr_park() { return red_zone(park_gpr); }
+    Mem gpr_park() const { return red_zone(park_gpr); }
     RegMask busy_regs() {
         RegMask busy = 0;
         auto mark = [&](Inst* o) {
@@ -7110,12 +7735,17 @@ class FuncGen : public FuncAlloc<FuncGen> {
     Block* edge_to_ = nullptr;
     RegMask edge_busy_ = 0;
     static constexpr Reg syscall_regs[] = {RAX, RDI, RSI, RDX, R10, R8, R9};
-    static RegMask arg_regs(const Inst* c) {
+    RegMask arg_regs(const Inst* c) const {
         RegMask m = 0;
         if (c->op == Op::Call) {
             int gi = 0, fi = 0;
-            for (const Inst* o : c->ops)
-                if (Reg r = next_arg_reg(sse_arg(o->ty), gi, fi); r != NoReg) m |= RegMask{1} << r;
+            usize na = call_nargs(c);
+            const auto* cbv = call_byvals(c);
+            for (usize k = 0; k < na; ++k) {
+                if (find_byval(cbv, k)) continue;
+                if (Reg r = next_arg_reg(sse_arg(c->ops[k]->ty), gi, fi); r != NoReg) m |= RegMask{1} << r;
+            }
+            if (c->callee && c->callee->is_indirect) m |= RegMask{1} << R10;
         } else if (c->op == Op::Syscall && !is_inline_atomic_op(c)) {
             for (usize k = 0; k < c->ops.size() && k < std::size(syscall_regs); ++k) m |= RegMask{1} << syscall_regs[k];
         }
@@ -7190,7 +7820,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
     Reg tmp1_gpr_ = NoReg;
     bool gpr1_saved_ = false;
-    static Mem gpr1_park() { return red_zone(park_gpr1); }
+    Mem gpr1_park() const { return red_zone(park_gpr1); }
     bool fixed_scratch1() const { return fast_tmp_ != NoReg || (cur_inst_ && owns_r11(cur_inst_)); }
     Reg scratch1() {
         if (tmp1_gpr_ != NoReg) return tmp1_gpr_;
@@ -7209,7 +7839,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     bool is_scratch1(Reg r) const { return r != NoReg && (r == tmp1_gpr_ || (r == R11 && fixed_scratch1())); }
     Reg tmp2_gpr_ = NoReg;
     bool gpr2_saved_ = false;
-    static Mem gpr2_park() { return red_zone(park_gpr2); }
+    Mem gpr2_park() const { return red_zone(park_gpr2); }
     Reg scratch2() {
         if (fast_tmp_ != NoReg || (cur_inst_ && owns_rax(cur_inst_))) return RAX;
         if (tmp2_gpr_ == NoReg) tmp2_gpr_ = pick_gpr_tmp(NoReg, gpr2_park(), gpr2_saved_);
@@ -7303,7 +7933,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
             at_addr(i->ops[1], GTmp, [&](const Mem& m) { a_.mov_mr(m, s, size); });
         }
     }
-    static bool owns_r11(const Inst* i) {
+    bool owns_r11(const Inst* i) const {
         return (i->op == Op::Syscall && !is_inline_atomic_op(i)) || i->op == Op::MemCopy || (i->op == Op::Call && has_stack_args(i));
     }
     static_assert(NoReg == -1);
@@ -7428,6 +8058,21 @@ class FuncGen : public FuncAlloc<FuncGen> {
             return;
         }
         switch (i->op) {
+            case Op::FuncAddr: {
+                Reg d = dest(i, STmp);
+                a_.last_abs_disp = SIZE_MAX;
+                a_.rip_rel = true;
+                if (coff_ && !target_os_windows && i->callee && !i->callee->coff_internal) {
+                    a_.rm({0x8B}, d, Mem{NoReg, NoReg, 1, 0}, true);
+                    a_.rip_rel = false;
+                    out_.calls.push_back({a_.last_abs_disp, i->callee, false, true, true});
+                } else {
+                    a_.lea(d, Mem{NoReg, NoReg, 1, 0}, true);
+                    a_.rip_rel = false;
+                    out_.calls.push_back({a_.last_abs_disp, i->callee, false, true, false});
+                }
+                return finish(i, d);
+            }
             case Op::StrAddr:
             case Op::GlobalAddr: {
                 Reg d = dest(i, STmp);
@@ -7435,10 +8080,36 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     load_base(d, i);
                     return finish(i, d);
                 }
-                a_.rm({0x8B}, d, tcb_self, true, false, tcb_prefix);
+#if defined(FTL_ABI_WIN64)
+                Reg t = scratch2();
+                a_.last_abs_disp = SIZE_MAX;
+                a_.rip_rel = true;
+                a_.rm({0x8B}, t, Mem{NoReg, NoReg, 1, 0}, false);
+                a_.rip_rel = false;
+                SymReloc tr{u32(a_.last_abs_disp), -1, 0, false};
+                tr.tls_idx = true;
+                out_.abs.push_back(tr);
+                a_.rm({0x8B}, d, Mem{NoReg, NoReg, 1, 0x58}, true, false, 0x65);
+                a_.mov_rm(d, Mem{d, t, 8, 0}, true);
                 a_.rr({0x81}, 0, d, true);
                 out_.abs.push_back({u32(a_.here()), i32(i->imm), 0, false, true});
                 a_.u32le(0);
+#else
+                if (is_got_addr(i)) {
+                    a_.last_abs_disp = SIZE_MAX;
+                    a_.rip_rel = true;
+                    a_.rm({0x8B}, d, Mem{NoReg, NoReg, 1, 0}, true);
+                    a_.rip_rel = false;
+                    SymReloc gr{u32(a_.last_abs_disp), i32(i->imm), 0, false};
+                    gr.got = true;
+                    out_.abs.push_back(gr);
+                } else {
+                    a_.rm({0x8B}, d, tcb_self, true, false, tcb_prefix);
+                    a_.rr({0x81}, 0, d, true);
+                    out_.abs.push_back({u32(a_.here()), i32(i->imm), 0, false, true});
+                    a_.u32le(0);
+                }
+#endif
                 return finish(i, d);
             }
             case Op::Mul:
@@ -8177,9 +8848,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     Vec<Move> moves;
                     int gi = 0, fi = 0;
                     for (Inst* o : i->ops) moves.push_back({next_arg_reg(sse_arg(o->ty), gi, fi), o});
+                    bool has_ymm_arg = any_of(moves, [](const Move& m) { return m.src->ty == Ty::V256; });
                     parallel_move(moves);
                     release_tmps();
-                    leave_avx();
+                    if (!has_ymm_arg) leave_avx();
                     if (framed_) leave_frame();
                     if (!table.empty()) {
                         if (bound) {
@@ -8198,35 +8870,183 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 Vec<Move> moves = std::move(call_moves_);
                 moves.clear();
                 moves.reserve(i->ops.size());
-                Vec<Inst*> stack_args;
+                struct StackArg {
+                    Inst* val;
+                    i32 off;
+                    const Function::SysvByVal* bv;
+                };
+                Vec<StackArg> stack_args;
+                bool indirect = i->callee && i->callee->is_indirect;
+                usize na = call_nargs(i);
+                const auto* cbv = call_byvals(i);
                 int gi = 0, fi = 0;
-                for (Inst* o : i->ops) {
-                    if (Reg r = next_arg_reg(sse_arg(o->ty), gi, fi); r != NoReg) moves.push_back({r, o});
-                    else stack_args.push_back(o);
-                }
-                i32 stack_bytes = i32(stack_args.size()) * 8;
-                if (stack_args.size() % 2) {
-                    a_.alu_ri(Alu::Sub, RSP, 8, true);
-                    stack_bytes += 8;
-                }
-                for (usize k = stack_args.size(); k-- > 0;) {
-                    Inst* o = stack_args[k];
-                    if (in_reg(o) && !is_xmm(reg_of(o))) {
-                        a_.push(reg_of(o));
-                    } else if (spilled(o)) {
-                        a_.push_m(spill_mem(loc_[o->id]));
-                    } else if (!in_reg(o) && is_imm32(o)) {
-                        a_.push_imm(i32(o->imm));
+                i32 stack_off = 0;
+                for (usize k = 0; k < na; ++k) {
+                    Inst* o = i->ops[k];
+                    if (const auto* bv = find_byval(cbv, k)) {
+                        i32 al = max<i32>(8, min<i32>(bv->align, 16));
+                        stack_off = (stack_off + al - 1) & ~(al - 1);
+                        stack_args.push_back({o, stack_off, bv});
+                        stack_off += (i32(bv->bytes) + 7) & ~7;
+                        continue;
+                    }
+                    if (Reg r = next_arg_reg(sse_arg(o->ty), gi, fi); r != NoReg) {
+                        moves.push_back({r, o});
                     } else {
-                        move_to(R11, o);
-                        a_.push(R11);
+                        i32 al = (o->ty == Ty::V128 || o->ty == Ty::V2F64 || o->ty == Ty::V256) ? 16 : 8;
+                        i32 sz = o->ty == Ty::V256 ? 32 : (o->ty == Ty::V128 || o->ty == Ty::V2F64) ? 16 : 8;
+#if defined(FTL_ABI_WIN64)
+                        al = 8, sz = 8;
+#endif
+                        stack_off = (stack_off + al - 1) & ~(al - 1);
+                        stack_args.push_back({o, stack_off, nullptr});
+                        stack_off += sz;
                     }
                 }
+#if defined(FTL_ABI_WIN64)
+                if (indirect) moves.push_back({R10, i->ops.back()});
+                // Pass 1: store register-resident stack args directly without clobbering R11/XMM14
+                for (const StackArg& sa : stack_args) {
+                    Inst* o = sa.val;
+                    if (!in_reg(o)) continue;
+                    Mem dst{RSP, NoReg, 1, 32 + sa.off};
+                    if (is_xmm(reg_of(o))) a_.movsd_mr(dst, reg_of(o));
+                    else a_.mov_mr(dst, reg_of(o), 8);
+                }
+                // Pass 2: store remaining stack args via R11 / XMM14
+                for (const StackArg& sa : stack_args) {
+                    Inst* o = sa.val;
+                    if (in_reg(o)) continue;
+                    Mem dst{RSP, NoReg, 1, 32 + sa.off};
+                    if (is_xmm_ty(o->ty)) {
+                        move_to(XMM14, o);
+                        a_.movsd_mr(dst, XMM14);
+                    } else if (is_imm32(o) && skip_[o->id] == Fold::Remat) {
+                        a_.mov_mi(dst, i32(o->imm), 8);
+                    } else {
+                        move_to(R11, o);
+                        a_.mov_mr(dst, R11, 8);
+                    }
+                }
+                bool has_ymm_arg = any_of(moves, [](const Move& m) { return m.src->ty == Ty::V256; });
+                parallel_move(moves);
+                if (i->callee && i->callee->variadic) {
+                    usize nvar = min<usize>(na, 4);
+                    for (usize k = 0; k < nvar; ++k)
+                        if (sse_arg(i->ops[k]->ty))
+                            a_.movq_rx(static_cast<Reg>(sysv.int_args[k]), static_cast<Reg>(sysv.float_args[k]));
+                }
+                call_moves_ = std::move(moves);
+                release_tmps();
+                if (!has_ymm_arg) leave_avx();
+                if (indirect) {
+                    a_.rr({0xFF}, 2, R10, false);
+                } else if (!table.empty()) {
+                    if (bound) {
+                        a_.alu_ri(Alu::Cmp, id, i32(table.size()), true);
+                        a_.byte(0x72), a_.byte(7);
+                        out_.calls.push_back({a_.call(), table[0]});
+                        a_.byte(0xEB), a_.byte(id >= R8 ? 8 : 7);
+                    }
+                    a_.rm({0xFF}, 2, Mem{NoReg, id, 8, 0}, false);
+                    out_.calls.push_back({a_.last_abs_disp, i->callee, true});
+                } else {
+                    out_.calls.push_back({a_.call(), i->callee});
+                }
+                load_pinned_masks();
+                if (i->ty != Ty::None) finish(i, sse_arg(i->ty) ? XMM0 : RAX);
+                restore_after_call(i);
+                return;
+#else
+                if (indirect) moves.push_back({R10, i->ops.back()});
+                i32 stack_bytes = (stack_off + 15) & ~15;
+                if (stack_bytes) a_.alu_ri(Alu::Sub, RSP, stack_bytes, true);
+                // Pass 1: store register-resident non-byval stack args directly
+                for (const StackArg& sa : stack_args) {
+                    if (sa.bv) continue;
+                    Inst* o = sa.val;
+                    if (!in_reg(o)) continue;
+                    Mem dst{RSP, NoReg, 1, sa.off};
+                    if (o->ty == Ty::V256) a_.vmovdqu_mr(dst, reg_of(o), true);
+                    else if (o->ty == Ty::V128 || o->ty == Ty::V2F64) a_.movups_mr(dst, reg_of(o));
+                    else if (is_xmm(reg_of(o))) a_.movsd_mr(dst, reg_of(o));
+                    else a_.mov_mr(dst, reg_of(o), 8);
+                }
+                // Pass 2: store remaining stack args & copy byval structs
+                for (const StackArg& sa : stack_args) {
+                    Inst* o = sa.val;
+                    if (sa.bv) {
+                        move_to(RAX, o);
+                        u32 nb = sa.bv->bytes;
+                        if (nb <= 64) {
+                            u32 off = 0;
+                            for (; off + 8 <= nb; off += 8) {
+                                a_.mov_rm(R11, Mem{RAX, NoReg, 1, i32(off)}, true);
+                                a_.mov_mr(Mem{RSP, NoReg, 1, sa.off + i32(off)}, R11, 8);
+                            }
+                            for (u32 w = 4; w; w >>= 1)
+                                if (off + w <= nb) {
+                                    if (w == 4) a_.mov_rm(R11, Mem{RAX, NoReg, 1, i32(off)}, false);
+                                    else a_.load_ext(R11, Mem{RAX, NoReg, 1, i32(off)}, int(w), false, false);
+                                    a_.mov_mr(Mem{RSP, NoReg, 1, sa.off + i32(off)}, R11, int(w));
+                                    off += w;
+                                }
+                        } else {
+                            release_tmps();
+                            a_.mov_mr(red_zone(-8), RDI, 8);
+                            a_.mov_mr(red_zone(-16), RSI, 8);
+                            a_.mov_mr(red_zone(-24), RCX, 8);
+                            a_.mov_rr(RSI, RAX, true);
+                            a_.lea(RDI, Mem{RSP, NoReg, 1, sa.off}, true);
+                            a_.mov_r_i32(RCX, nb);
+                            a_.byte(0xF3), a_.byte(0xA4);
+                            a_.mov_rm(RCX, red_zone(-24), true);
+                            a_.mov_rm(RSI, red_zone(-16), true);
+                            a_.mov_rm(RDI, red_zone(-8), true);
+                        }
+                        continue;
+                    }
+                    if (in_reg(o)) continue;
+                    Mem dst{RSP, NoReg, 1, sa.off};
+                    if (is_vec_ty(o->ty)) {
+                        i32 nb = o->ty == Ty::V256 ? 32 : 16;
+                        if (spilled(o)) {
+                            Mem src = spill_mem(loc_[o->id]);
+                            for (i32 off = 0; off < nb; off += 8) {
+                                a_.mov_rm(R11, Mem{src.base, NoReg, 1, src.disp + off}, true);
+                                a_.mov_mr(Mem{RSP, NoReg, 1, sa.off + off}, R11, 8);
+                            }
+                        } else {
+                            Reg tx = xs();
+                            move_to(tx, o);
+                            if (o->ty == Ty::V256) a_.vmovdqu_mr(dst, tx, true);
+                            else a_.movups_mr(dst, tx);
+                        }
+                    } else if (is_fp(o->ty)) {
+                        if (spilled(o)) {
+                            a_.mov_rm(R11, spill_mem(loc_[o->id]), true);
+                            a_.mov_mr(dst, R11, 8);
+                        } else {
+                            move_to(R11, o);
+                            a_.mov_mr(dst, R11, 8);
+                        }
+                    } else if (is_imm32(o) && skip_[o->id] == Fold::Remat) {
+                        a_.mov_mi(dst, i32(o->imm), 8);
+                    } else {
+                        move_to(R11, o);
+                        a_.mov_mr(dst, R11, 8);
+                    }
+                }
+                bool has_ymm_arg = any_of(moves, [](const Move& m) { return m.src->ty == Ty::V256; });
+                release_tmps();
                 parallel_move(moves);
                 call_moves_ = std::move(moves);
                 release_tmps();
-                leave_avx();
-                if (!table.empty()) {
+                if (!has_ymm_arg) leave_avx();
+                if (coff_ && i->callee && i->callee->variadic) a_.mov_ri(RAX, min(fi, 8), false);
+                if (indirect) {
+                    a_.rr({0xFF}, 2, R10, false);
+                } else if (!table.empty()) {
                     if (bound) {
                         a_.alu_ri(Alu::Cmp, id, i32(table.size()), true);
                         a_.byte(0x72), a_.byte(7);
@@ -8244,6 +9064,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 if (i->ty != Ty::None) finish(i, sse_arg(i->ty) ? XMM0 : RAX);
                 restore_after_call(i);
                 return;
+#endif
             }
             case Op::Syscall: {
                 if (is_inline_atomic_op(i)) {
@@ -9279,7 +10100,7 @@ String encode_code(const FuncCode& fc, CodeRefs& refs, const Vec<Vec<u8>>& local
     code_put(out, fc.abs.size());
     for (SymReloc r : fc.abs) {
         if (r.image) return {};
-        if (!r.pool && !r.local && !r.code) {
+        if (!r.pool && !r.local && !r.code && !r.tls_idx) {
             i32 k = (r.is_string ? refs.strings : refs.globals).find(r.index);
             if (k < 0) return {};
             r.index = k;
@@ -9288,14 +10109,14 @@ String encode_code(const FuncCode& fc, CodeRefs& refs, const Vec<Vec<u8>>& local
         code_put(out, u64(i64(r.index)));
         code_put(out, u64(r.addend));
         code_put(out, u64(r.is_string) | u64(r.tls) << 1 | u64(r.pool) << 2 | u64(r.local) << 3 | u64(r.code) << 4
-                          | u64(r.rel) << 5);
+                          | u64(r.rel) << 5 | u64(r.tls_idx) << 6 | u64(r.got) << 7);
     }
     code_put(out, fc.calls.size());
     for (const CallFix& c : fc.calls) {
         i32 k = refs.callees.find(c.target);
         if (k < 0) return {};
         code_put(out, c.at);
-        code_put(out, u64(k) | u64(c.table) << 32);
+        code_put(out, u64(k) | u64(c.table) << 32 | u64(c.is_addr) << 33 | u64(c.got) << 34);
     }
     code_put(out, fc.pool.size());
     for (const PoolReq& p : fc.pool) code_put(out, p.kind), code_put(out, p.bits);
@@ -9327,8 +10148,9 @@ bool decode_code(StringView in, const CodeRefs& refs, FuncCode& fc, Vec<Vec<u8>>
         u64 at, index, addend, bits;
         if (!get(at) || !get(index) || !get(addend) || !get(bits) || at + 4 > fc.a.code.size()) return false;
         SymReloc r{static_cast<u32>(at), i32(i64(index)), i64(addend),
-                   (bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0, (bits & 16) != 0, (bits & 32) != 0};
-        if (!r.pool && !r.local && !r.code) {
+                   (bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0, (bits & 16) != 0,
+                   (bits & 32) != 0, false, (bits & 64) != 0, (bits & 128) != 0};
+        if (!r.pool && !r.local && !r.code && !r.tls_idx) {
             const Vec<i32>& list = (r.is_string ? refs.strings : refs.globals).list;
             if (r.index < 0 || usize(r.index) >= list.size()) return false;
             r.index = list[r.index];
@@ -9339,7 +10161,7 @@ bool decode_code(StringView in, const CodeRefs& refs, FuncCode& fc, Vec<Vec<u8>>
     for (u64 k = 0; k < n; ++k) {
         u64 at, c;
         if (!get(at) || !get(c) || u32(c) >= refs.callees.size() || at + 4 > fc.a.code.size()) return false;
-        fc.calls.push_back({static_cast<usize>(at), refs.callees.list[u32(c)], (c >> 32) != 0});
+        fc.calls.push_back({static_cast<usize>(at), refs.callees.list[u32(c)], (c >> 32 & 1) != 0, (c >> 33 & 1) != 0, (c >> 34 & 1) != 0});
     }
     if (!get(n)) return false;
     for (u64 k = 0; k < n; ++k) {
@@ -9707,7 +10529,7 @@ bool Executable::take_copy(IR::Function& dup, const IR::Function& rep) {
     if (!r || r->dbg) return false;
     auto* c = new FuncCode;
     c->a = r->a, c->entry = r->entry, c->line_aligned = r->line_aligned, c->code_hash = r->code_hash;
-    c->abs = r->abs, c->calls = r->calls, c->pool = r->pool, c->frame_bytes = r->frame_bytes;
+    c->abs = r->abs, c->calls = r->calls, c->pool = r->pool, c->ro_jtables = r->ro_jtables, c->frame_bytes = r->frame_bytes;
     c->spill_slots = r->spill_slots;
     dup.code = c;
     return true;
@@ -9716,15 +10538,17 @@ bool Executable::take_copy(IR::Function& dup, const IR::Function& rep) {
 bool Executable::same_code(const IR::Function& a, const IR::Function& b) {
     const FuncCode &x = *static_cast<const FuncCode*>(a.code), &y = *static_cast<const FuncCode*>(b.code);
     auto abs = [](const SymReloc& r) {
-        return std::tuple(r.at, r.index, r.addend, r.is_string, r.tls, r.pool, r.local, r.code, r.rel, r.image);
+        return std::tuple(r.at, r.index, r.addend, r.is_string, r.tls, r.pool, r.local, r.code, r.rel, r.image,
+                          r.tls_idx, r.got);
     };
-    auto call = [](const CallFix& c) { return std::tuple(c.at, c.target, c.table); };
+    auto call = [](const CallFix& c) { return std::tuple(c.at, c.target, c.table, c.is_addr, c.got); };
     auto pool = [](const PoolReq& p) { return std::pair(p.kind, p.bits); };
     auto bytes = [](const FuncCode& c) {
         return StringView(reinterpret_cast<const char*>(c.a.code.data()), c.a.code.size());
     };
     return bytes(x) == bytes(y) && x.entry == y.entry && x.line_aligned == y.line_aligned
         && x.code_hash == y.code_hash && x.frame_bytes == y.frame_bytes && x.spill_slots == y.spill_slots
+        && x.ro_jtables.size() == y.ro_jtables.size()
         && std::ranges::equal(x.abs, y.abs, {}, abs, abs) && std::ranges::equal(x.calls, y.calls, {}, call, call)
         && std::ranges::equal(x.pool, y.pool, {}, pool, pool);
 }
@@ -9744,7 +10568,11 @@ void Executable::write(const char* path) {
     img.a.code.reserve(code);
     prefault(img.a.code.data() + img.a.code.size(), img.a.code.capacity() - img.a.code.size());
     img.link.relocs.reserve(relocs);
-    emit_start(img, m, opts_.stack_protector != 0);
+    img.link.coff = opts_.coff;
+    img.link.elf_osabi = opts_.elf_osabi;
+    img.link.elf_use_ctors = opts_.elf_use_ctors;
+    img.link.elf_vis_hidden = opts_.elf_vis_hidden;
+    if (!opts_.coff) emit_start(img, m, opts_.stack_protector != 0);
     img.link.debug = opts_.debug, img.link.input = opts_.input, img.link.cxx = opts_.cxx;
     img.link.symbols = opts_.symbols;
     if (opts_.debug) {
@@ -9776,7 +10604,7 @@ void Executable::write(const char* path) {
 #endif
     }
 #if defined(FTL_OS_WINDOWS)
-    append_host_thunks(img, m);
+    if (!opts_.coff) append_host_thunks(img, m);
 #endif
     if (img.link.pie) emit_relocate(img);
     img.link.code = img.a.code.data(), img.link.code_size = img.a.code.size();

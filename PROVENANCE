@@ -2,3 +2,4 @@ Windows ports. Each fork carries the upstream MIT license with the runtime excep
 Sergey Tiraspolsky, Sha01in/ftlc, 45ea65f13f803a4760589fdee7e0a353af30aab3 (LF), 61f4751707b22d8aab6bbc6e69a260abe9026c8e (response files), 3fc9e254cca1ceac7f41748518ce0a8ea1905887 (selected tests).
 mobius, mobius/ftlc, 086073483344f147d8c0e032c87dd82271c4a847 (drive-absolute header lookup adapted to native Windows).
 thejacket, thejacket/ftlc, 499db8003b326a2b42b0ec00251ab7a013e9adf2 (Win64 record imports and tests adapted to the current IR and clang-cl).
+Martin Griffiths (martindgriffiths), rysana-os/ftlc issue 2409, ftlc_0.5.10_full_coff_elf.patch (MIT, see LICENSE), adapted to 0.5.11. https://github.com/rysana-os/ftlc/issues/2409

@@ -148,7 +148,13 @@ Expr* Parser::func_address(Func* f, SrcLoc loc) {
             return cast(var_ref(g, loc), ptr(vt));
         }
     }
-    return int_lit(id, ptr(vt), loc);
+    Expr* res = int_lit(id, ptr(vt), loc);
+    if (lex_options.coff) {
+        res->bit_offset = Expr::func_addr_tag;
+        res->addr_fn = same_entity(f);
+        use(res->addr_fn);
+    }
+    return res;
 }
 
 Func* Parser::overload_for(Func* head, Type* fty) {
@@ -277,8 +283,8 @@ Func* Parser::target_overload(const Expr* e, Type* fty) {
     return it == mixed_refs_.end() ? nullptr : specialization_of_type(it->second, fty, e->loc);
 }
 
-Func* Parser::dispatcher_for(Type* fty, bool wrapper, bool noproto) {
-    String key = (wrapper ? "F:" : noproto ? "N:" : "P:") + (wrapper ? wrap_key(fty) : sig_key(fty));
+Func* Parser::dispatcher_for(Type* fty, bool wrapper, bool noproto, bool mem_fn) {
+    String key = (wrapper ? "F:" : noproto ? "N:" : mem_fn ? "M:" : "P:") + (wrapper ? wrap_key(fty) : sig_key(fty));
     auto it = fp_dispatchers_.find(key);
     if (it != fp_dispatchers_.end()) {
         it->second.user_call |= !in_runtime();
@@ -298,6 +304,7 @@ Func* Parser::dispatcher_for(Type* fty, bool wrapper, bool noproto) {
     d->hidden = sret ? 1 : 0;
     d->fp_id = u8(id_last ? ps.size() - 1 : d->hidden);
     d->dispatcher = true;
+    d->mem_fn_dispatcher = mem_fn;
     d->wrapper_dispatch = wrapper;
     d->is_noexcept = wrapper && fty->nx;
     if (sret) d->params[0]->name = sym_ret_;
@@ -457,7 +464,7 @@ Expr* Parser::member_pointer_at(SrcLoc loc) {
         if (int ns = qual_chain(0, &qend); ns != -1) {
             if (pos_ + qend >= k || toks_[pos_ + qend].kind != Tok::Ident) return nullptr;
             u32 cs = toks_[pos_ + qend].sym;
-            ce = ns >= 0 ? lookup_in(u32(ns), cs) : lookup(cs);
+            ce = lookup_q(ns, cs);
             if (!ce) return nullptr;
         }
         bool named_class = ce->kind == EntryKind::Type && static_cast<Type*>(ce->p)->is_struct();
@@ -633,7 +640,12 @@ Expr* Parser::member_fn_pointer(Func* f, Type* cls, SrcLoc loc) {
     use(f);
     Func* target = f->is_virtual ? dispatcher_of(f) : f;
     Type* mt = member_fn_type(f, cls);
-    return int_lit(func_id(target, mt->base), mt, loc);
+    Expr* res = int_lit(func_id(target, mt->base), mt, loc);
+    if (lex_options.coff) {
+        res->bit_offset = Expr::func_addr_tag;
+        res->addr_fn = same_entity(target);
+    }
+    return res;
 }
 Type* Parser::member_fn_type(Func* f, Type* cls) {
     Type* mft = own_fn_type(f);
@@ -1127,9 +1139,10 @@ Expr* Parser::call_through_pointer(Expr* fp, Type* fty, Vec<Expr*>& args, SrcLoc
     if (args.size() < fty->params.size() || (args.size() > fty->params.size() && !fty->variadic))
         fatal(loc, "too {} arguments to function of type '{}'", args.size() < fty->params.size() ? "few" : "many",
               Types::display(fty));
-    if (fty->variadic && !in_runtime())
+    if (!lex_options.coff && fty->variadic && !in_runtime())
         if (Expr* r = call_variadic_pointer(fp, fty, args, loc)) return r;
-    Expr* r = call_dispatcher(dispatcher_for(fty, false), fp, args, loc);
+    bool mem_fn = fp && fp->ty && fp->ty->mem_of != nullptr;
+    Expr* r = call_dispatcher(dispatcher_for(fty, false, false, mem_fn), fp, args, loc);
     if (!cxx() && r->ty != fty->base && r->ty->is_ptr() && fty->base->is_ptr()) r->ty = fty->base;
     return r;
 }
@@ -2156,6 +2169,7 @@ bool Parser::build_fn_dispatchers() {
                                         + std::to_string(info.thunks.size()));
             t->ty = d->ty;
             t->fp_thunk = true;
+            t->attrs |= FnAttr::Internal;
             t->fp_id = d->fp_id;
             for (Var* p : d->params) {
                 t->params.push_back(new_var(0, p->ty));

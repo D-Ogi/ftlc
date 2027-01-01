@@ -217,16 +217,16 @@ bool atomic_compare_exchange_weak_explicit(shared_ptr<T>* p, shared_ptr<T>* v, s
   return atomic_compare_exchange_strong(p, v, std::move(w));
 }
 struct atomic_flag {
-  bool __v = false;
+  int __v = 0;
   atomic_flag() noexcept {}
   constexpr atomic_flag(int) noexcept {}
   atomic_flag(const atomic_flag&) = delete;
   atomic_flag& operator=(const atomic_flag&) = delete;
-  bool test_and_set(memory_order o = memory_order_seq_cst) noexcept { return __ftl_axchg(&__v, true __FTL_ORDER((int)o)); }
-  bool test(memory_order o = memory_order_seq_cst) const noexcept { return __ftl_aload(&__v __FTL_ORDER((int)o)); }
-  void clear(memory_order o = memory_order_seq_cst) noexcept { __ftl_astore(&__v, false, (int)o); }
+  bool test_and_set(memory_order o = memory_order_seq_cst) noexcept { return __ftl_axchg(&__v, 1 __FTL_ORDER((int)o)) != 0; }
+  bool test(memory_order o = memory_order_seq_cst) const noexcept { return __ftl_aload(&__v __FTL_ORDER((int)o)) != 0; }
+  void clear(memory_order o = memory_order_seq_cst) noexcept { __ftl_astore(&__v, 0, (int)o); }
   void wait(bool old, memory_order = memory_order_seq_cst) const noexcept {
-    while (__ftl_aload(&__v) == old) __ftl_atomic_wait(&__v, old, 1);
+    while ((__ftl_aload(&__v) != 0) == old) __ftl_atomic_wait(&__v, old ? 1 : 0, 4);
   }
   void notify_one() noexcept { __ftl_atomic_notify(&__v); }
   void notify_all() noexcept { __ftl_atomic_notify(&__v); }
@@ -338,11 +338,11 @@ using atomic_long = atomic<long>;
 using atomic_ulong = atomic<unsigned long>;
 using atomic_llong = atomic<long long>;
 using atomic_ullong = atomic<unsigned long long>;
-using atomic_size_t = atomic<unsigned long>;
-using atomic_int64_t = atomic<long>;
-using atomic_uint64_t = atomic<unsigned long>;
-using atomic_int32_t = atomic<int>;
-using atomic_uint32_t = atomic<unsigned>;
+using atomic_size_t = atomic<size_t>;
+using atomic_int64_t = atomic<int64_t>;
+using atomic_uint64_t = atomic<uint64_t>;
+using atomic_int32_t = atomic<int32_t>;
+using atomic_uint32_t = atomic<uint32_t>;
 using atomic_signed_lock_free = atomic<int>;
 using atomic_unsigned_lock_free = atomic<unsigned>;
 using atomic_schar = atomic<signed char>;
@@ -353,38 +353,48 @@ using atomic_wchar_t = atomic<wchar_t>;
 using atomic_char8_t = atomic<char8_t>;
 using atomic_char16_t = atomic<char16_t>;
 using atomic_char32_t = atomic<char32_t>;
-using atomic_int8_t = atomic<signed char>;
-using atomic_uint8_t = atomic<unsigned char>;
-using atomic_int16_t = atomic<short>;
-using atomic_uint16_t = atomic<unsigned short>;
-using atomic_int_least8_t = atomic<signed char>;
-using atomic_uint_least8_t = atomic<unsigned char>;
-using atomic_int_least16_t = atomic<short>;
-using atomic_uint_least16_t = atomic<unsigned short>;
-using atomic_int_least32_t = atomic<int>;
-using atomic_uint_least32_t = atomic<unsigned>;
-using atomic_int_least64_t = atomic<long>;
-using atomic_uint_least64_t = atomic<unsigned long>;
-using atomic_int_fast8_t = atomic<signed char>;
-using atomic_uint_fast8_t = atomic<unsigned char>;
-using atomic_int_fast16_t = atomic<long>;
-using atomic_uint_fast16_t = atomic<unsigned long>;
-using atomic_int_fast32_t = atomic<long>;
-using atomic_uint_fast32_t = atomic<unsigned long>;
-using atomic_int_fast64_t = atomic<long>;
-using atomic_uint_fast64_t = atomic<unsigned long>;
-using atomic_intptr_t = atomic<long>;
-using atomic_uintptr_t = atomic<unsigned long>;
-using atomic_ptrdiff_t = atomic<long>;
-using atomic_intmax_t = atomic<long>;
-using atomic_uintmax_t = atomic<unsigned long>;
+using atomic_int8_t = atomic<int8_t>;
+using atomic_uint8_t = atomic<uint8_t>;
+using atomic_int16_t = atomic<int16_t>;
+using atomic_uint16_t = atomic<uint16_t>;
+using atomic_int_least8_t = atomic<int8_t>;
+using atomic_uint_least8_t = atomic<uint8_t>;
+using atomic_int_least16_t = atomic<int16_t>;
+using atomic_uint_least16_t = atomic<uint16_t>;
+using atomic_int_least32_t = atomic<int32_t>;
+using atomic_uint_least32_t = atomic<uint32_t>;
+using atomic_int_least64_t = atomic<int64_t>;
+using atomic_uint_least64_t = atomic<uint64_t>;
+using atomic_int_fast8_t = atomic<int8_t>;
+using atomic_uint_fast8_t = atomic<uint8_t>;
+using atomic_int_fast16_t = atomic<int_fast16_t>;
+using atomic_uint_fast16_t = atomic<uint_fast16_t>;
+using atomic_int_fast32_t = atomic<int_fast32_t>;
+using atomic_uint_fast32_t = atomic<uint_fast32_t>;
+using atomic_int_fast64_t = atomic<int64_t>;
+using atomic_uint_fast64_t = atomic<uint64_t>;
+using atomic_intptr_t = atomic<intptr_t>;
+using atomic_uintptr_t = atomic<uintptr_t>;
+using atomic_ptrdiff_t = atomic<ptrdiff_t>;
+using atomic_intmax_t = atomic<intmax_t>;
+using atomic_uintmax_t = atomic<uintmax_t>;
 //@section chrono ratio filesystem mutex condition_variable thread stop_token shared_mutex future semaphore latch barrier
 template <class D> long __ftl_dur_ns(const D& d) {
   double ns = (double)d.count() * (D::period::num * (1e9 / D::period::den));
   return !(ns > 0) ? 0 : ns > 9e18 ? 9000000000000000000L : (long)ns;
 }
 namespace this_thread {
+#if defined(_WIN64)
+template <class D> void sleep_for(const D& d) {
+  long ns = __ftl_dur_ns(d);
+  if (ns > 0) {
+    unsigned long ms = (unsigned long)((ns + 999999) / 1000000);
+    _Thrd_sleep_for(ms > 0xffffffffUL ? 0xffffffffu : (unsigned int)ms);
+  }
+}
+#else
 template <class D> void sleep_for(const D& d) { __ftl_sleep_ns(__ftl_dur_ns(d)); }
+#endif
 }
 //@section mutex condition_variable thread stop_token shared_mutex future semaphore latch barrier
 #if defined(__aarch64__)
@@ -416,9 +426,60 @@ inline constexpr defer_lock_t defer_lock{};
 inline constexpr try_to_lock_t try_to_lock{};
 inline constexpr adopt_lock_t adopt_lock{};
 namespace this_thread {
+#if defined(_WIN64)
+inline void yield() noexcept { _Thrd_yield(); }
+template <class T> void sleep_until(const T& t) {
+  for (;;) {
+    auto now = T::clock::now();
+    if (t <= now) return;
+    sleep_for(t - now);
+  }
+}
+#else
 inline void yield() { sched_yield(); }
 template <class T> void sleep_until(const T& t) { __ftl_sleep_ns(__ftl_until_ns(t)); }
+#endif
 }
+#if defined(_WIN64)
+class mutex {
+public:
+  int __type = 2;
+  int __pad = 0;
+  alignas(8) unsigned char __cs[64] = {};
+  int __tid = -1;
+  int __cnt = 0;
+  constexpr mutex() noexcept {}
+  mutex(const mutex&) = delete;
+  mutex& operator=(const mutex&) = delete;
+  void lock() { _Mtx_lock(this); }
+  bool try_lock() noexcept { return _Mtx_trylock(this) == 0; }
+  void unlock() noexcept { _Mtx_unlock(this); }
+};
+class timed_mutex : public mutex {
+public:
+  template <class D> bool try_lock_for(const D&) { return try_lock(); }
+  template <class T> bool try_lock_until(const T&) { return try_lock(); }
+};
+class recursive_mutex {
+public:
+  int __type = 0x102;
+  int __pad = 0;
+  alignas(8) unsigned char __cs[64] = {};
+  int __tid = -1;
+  int __cnt = 0;
+  constexpr recursive_mutex() noexcept {}
+  recursive_mutex(const recursive_mutex&) = delete;
+  recursive_mutex& operator=(const recursive_mutex&) = delete;
+  void lock() { _Mtx_lock(this); }
+  bool try_lock() noexcept { return _Mtx_trylock(this) == 0; }
+  void unlock() noexcept { _Mtx_unlock(this); }
+};
+class recursive_timed_mutex : public recursive_mutex {
+public:
+  template <class D> bool try_lock_for(const D&) { return try_lock(); }
+  template <class T> bool try_lock_until(const T&) { return try_lock(); }
+};
+#else
 struct mutex {
   int __s = 0;
   mutex() noexcept {}
@@ -493,6 +554,7 @@ struct recursive_timed_mutex : recursive_mutex {
   template <class D> bool try_lock_for(const D& d) { return __ftl_lock_ns(__ftl_dur_ns(d)); }
   template <class T> bool try_lock_until(const T& t) { return __ftl_lock_ns(__ftl_until_ns(t)); }
 };
+#endif
 template <class L1> int try_lock(L1& a) { return a.try_lock() ? -1 : 0; }
 template <class L1, class L2, class... L> int try_lock(L1& a, L2& b, L&... r) {
   if (!a.try_lock()) return 0;
@@ -535,7 +597,7 @@ template <class L1, class L2, class... L> void lock(L1& a, L2& b, L&... r) {
     if (busy == n) return;
     for (unsigned long j = 0; j < i; ++j) ul[(first + j) % n](p[(first + j) % n]);
     first = busy;
-    sched_yield();
+    this_thread::yield();
   }
 }
 template <class M> struct lock_guard {
@@ -635,6 +697,26 @@ template <class M> struct L {                                                   
   }                                                                                                                    \
 };
 __FTL_LOCK_CLASS(unique_lock, )
+#if defined(_WIN64)
+struct once_flag {
+  void* __opaque = nullptr;
+  constexpr once_flag() noexcept {}
+  once_flag(const once_flag&) = delete;
+  once_flag& operator=(const once_flag&) = delete;
+};
+template <class F, class... A> void call_once(once_flag& f, F&& fn, A&&... a) {
+  int pending = 0;
+  if (!__k32_InitOnceBeginInitialize(&f.__opaque, 0u, &pending, nullptr)) terminate();
+  if (!pending) return;
+  try {
+    invoke(static_cast<F&&>(fn), static_cast<A&&>(a)...);
+  } catch (...) {
+    __k32_InitOnceComplete(&f.__opaque, 4u, nullptr);
+    throw;
+  }
+  if (!__k32_InitOnceComplete(&f.__opaque, 0u, nullptr)) terminate();
+}
+#else
 struct once_flag {
   int __s = 0;
   constexpr once_flag() noexcept {}
@@ -659,7 +741,46 @@ template <class F, class... A> void call_once(once_flag& f, F&& fn, A&&... a) {
   __builtin_ftl_asm(13 | 4 << 8, 0, &f.__s, 2);
   __ftl_futex_wake(&f.__s, 0x7fffffff);
 }
+#endif
 enum class cv_status { no_timeout, timeout };
+#if defined(_WIN64)
+class condition_variable {
+public:
+  alignas(8) unsigned char __c[72] = {};
+  condition_variable() noexcept {}
+  condition_variable(const condition_variable&) = delete;
+  condition_variable& operator=(const condition_variable&) = delete;
+  void notify_one() noexcept { _Cnd_signal(__c); }
+  void notify_all() noexcept { _Cnd_broadcast(__c); }
+  void wait(unique_lock<mutex>& l) { _Cnd_wait(__c, l.mutex()); }
+  template <class P> void wait(unique_lock<mutex>& l, P pred) {
+    while (!pred()) wait(l);
+  }
+  cv_status __wait_ns(unique_lock<mutex>& l, long ns) {
+    unsigned int ms = ns <= 0 ? 0u : (unsigned int)((ns + 999999) / 1000000);
+    return _Cnd_timedwait_for_unchecked(__c, l.mutex(), ms) == 2 ? cv_status::timeout : cv_status::no_timeout;
+  }
+  template <class P> bool __wait_ns(unique_lock<mutex>& l, long ns, P pred) {
+    long end = __ftl_now_ns() + ns;
+    while (!pred()) {
+      long left = end - __ftl_now_ns();
+      if (left <= 0) return pred();
+      __wait_ns(l, left);
+    }
+    return true;
+  }
+  template <class D> cv_status wait_for(unique_lock<mutex>& l, const D& d) { return __wait_ns(l, __ftl_dur_ns(d)); }
+  template <class D, class P> bool wait_for(unique_lock<mutex>& l, const D& d, P pred) {
+    return __wait_ns(l, __ftl_dur_ns(d), pred);
+  }
+  template <class T> cv_status wait_until(unique_lock<mutex>& l, const T& t) { return __wait_ns(l, __ftl_until_ns(t)); }
+  template <class T, class P> bool wait_until(unique_lock<mutex>& l, const T& t, P pred) {
+    while (!pred())
+      if (wait_until(l, t) == cv_status::timeout) return pred();
+    return true;
+  }
+};
+#else
 struct condition_variable {
   long __c[3] = {0, 0, 0};
   condition_variable() {}
@@ -697,6 +818,7 @@ struct condition_variable {
     return true;
   }
 };
+#endif
 template <class F> struct stop_callback;
 struct condition_variable_any {
   long __c[3] = {0, 0, 0};
@@ -770,6 +892,30 @@ struct condition_variable_any {
     return T::clock::now() >= t ? cv_status::timeout : cv_status::no_timeout;
   }
 };
+#if defined(_WIN64)
+class shared_mutex {
+public:
+  using native_handle_type = void**;
+  void* __h = nullptr;
+  constexpr shared_mutex() noexcept {}
+  shared_mutex(const shared_mutex&) = delete;
+  shared_mutex& operator=(const shared_mutex&) = delete;
+  void lock() noexcept { _Smtx_lock_exclusive(&__h); }
+  bool try_lock() noexcept { return _Smtx_try_lock_exclusive(&__h) != 0; }
+  void unlock() noexcept { _Smtx_unlock_exclusive(&__h); }
+  void lock_shared() noexcept { _Smtx_lock_shared(&__h); }
+  bool try_lock_shared() noexcept { return _Smtx_try_lock_shared(&__h) != 0; }
+  void unlock_shared() noexcept { _Smtx_unlock_shared(&__h); }
+  native_handle_type native_handle() noexcept { return &__h; }
+};
+class shared_timed_mutex : public shared_mutex {
+public:
+  template <class D> bool try_lock_for(const D&) { return try_lock(); }
+  template <class T> bool try_lock_until(const T&) { return try_lock(); }
+  template <class D> bool try_lock_shared_for(const D&) { return try_lock_shared(); }
+  template <class T> bool try_lock_shared_until(const T&) { return try_lock_shared(); }
+};
+#else
 struct shared_mutex {
   static constexpr int __R = 0xfffff, __WW1 = 1 << 20, __WW = 0x3ff << 20, __W = 1 << 30, __SLEEP = (int)(1u << 31);
   int __s = 0;
@@ -865,6 +1011,7 @@ struct shared_timed_mutex : shared_mutex {
   template <class D> bool try_lock_shared_for(const D& d) { return __lock_shared_ns(__ftl_dur_ns(d)); }
   template <class T> bool try_lock_shared_until(const T& t) { return __lock_shared_ns(__ftl_until_ns(t)); }
 };
+#endif
 __FTL_LOCK_CLASS(shared_lock, _shared)
 #undef __FTL_LOCK_CLASS
 template <long Max = 0x7fffffff> struct counting_semaphore {
@@ -1105,7 +1252,7 @@ template <class F> struct stop_callback : __ftl_stop_cb {
       *this->__gone = true;
       return;
     }
-    while (!(__builtin_ftl_asm(11 | 1 << 8, 0, &this->__done) & 1)) sched_yield();
+    while (!(__builtin_ftl_asm(11 | 1 << 8, 0, &this->__done) & 1)) this_thread::yield();
   }
   static void __invoke(__ftl_stop_cb* c) { static_cast<F&&>(static_cast<stop_callback*>(c)->__f)(); }
 };
@@ -1198,6 +1345,135 @@ inline void __ftl_join_check(void* h, bool join) {
   using native_handle_type = void*;                                                                                    \
   native_handle_type native_handle() { return __h; }                                                                   \
   static unsigned hardware_concurrency() noexcept { return __ftl_hw_threads(); }
+#if defined(_WIN64)
+inline unsigned int __ftl_win_thread_entry(void* p) noexcept {
+  __ftl_thread_body* b = (__ftl_thread_body*)p;
+  b->__run();
+  delete b;
+  _Cnd_do_broadcast_at_thread_exit();
+  return 0u;
+}
+struct __ftl_win_thrd {
+  void* __h = nullptr;
+  unsigned int __id = 0;
+};
+inline __ftl_win_thrd __ftl_win_thread_start(__ftl_thread_body* b) {
+  __ftl_win_thrd t{};
+  unsigned long h = _beginthreadex(nullptr, 0u, &__ftl_win_thread_entry, (void*)b, 0u, &t.__id);
+  if (!h) {
+    delete b;
+    t.__id = 0;
+    __ftl_throw_sys(11);
+  }
+  t.__h = (void*)h;
+  return t;
+}
+class thread {
+public:
+  class id {
+  public:
+    unsigned int __v = 0;
+    constexpr id() noexcept {}
+    explicit id(unsigned int v) noexcept : __v(v) {}
+    bool operator==(const id& o) const noexcept { return __v == o.__v; }
+    strong_ordering operator<=>(const id& o) const noexcept { return __v <=> o.__v; }
+    string __ftl_fmt_text() const { return __v ? std::to_string((unsigned long)__v) : "thread::id of a non-executing thread"; }
+  };
+  friend unsigned long __ftl_hash(const id& i) { return (unsigned long)i.__v; }
+  using native_handle_type = void*;
+  __ftl_win_thrd __thr{};
+  thread() noexcept {}
+  template <class F, class... A>
+    requires(!is_same_v<remove_cvref_t<F>, thread>)
+  explicit thread(F&& f, A&&... a) {
+    using B = __ftl_bound<decay_t<F>, decay_t<A>...>;
+    __thr = __ftl_win_thread_start(new __ftl_thread_fn<B>(0, static_cast<F&&>(f), static_cast<A&&>(a)...));
+  }
+  thread(const thread&) = delete;
+  thread& operator=(const thread&) = delete;
+  thread(thread&& o) noexcept : __thr(o.__thr) { o.__thr = {}; }
+  thread& operator=(thread&& o) noexcept {
+    if (joinable()) terminate();
+    __thr = o.__thr;
+    o.__thr = {};
+    return *this;
+  }
+  ~thread() noexcept {
+    if (joinable()) terminate();
+  }
+  bool joinable() const noexcept { return __thr.__id != 0; }
+  void join() {
+    if (!joinable()) __ftl_throw_sys(22);
+    if (__thr.__id == _Thrd_id()) __ftl_throw_sys(35);
+    __k32_WaitForSingleObject(__thr.__h, 0xffffffffu);
+    __k32_CloseHandle(__thr.__h);
+    __thr = {};
+  }
+  void detach() {
+    if (!joinable()) __ftl_throw_sys(22);
+    __k32_CloseHandle(__thr.__h);
+    __thr = {};
+  }
+  id get_id() const noexcept { return id(__thr.__id); }
+  native_handle_type native_handle() noexcept { return __thr.__h; }
+  static unsigned int hardware_concurrency() noexcept { return _Thrd_hardware_concurrency(); }
+  friend void swap(thread& a, thread& b) noexcept { a.swap(b); }
+  void swap(thread& o) noexcept { std::swap(__thr, o.__thr); }
+};
+class jthread {
+public:
+  using id = thread::id;
+  using native_handle_type = void*;
+  thread __t;
+  stop_source __ss;
+  jthread() noexcept : __ss(nostopstate) {}
+  template <class F, class... A>
+    requires(!is_same_v<remove_cvref_t<F>, jthread>)
+  explicit jthread(F&& f, A&&... a) {
+    stop_token tok = __ss.get_token();
+    if constexpr (is_invocable_v<decay_t<F>, stop_token, decay_t<A>...>)
+      __t = thread(static_cast<F&&>(f), tok, static_cast<A&&>(a)...);
+    else
+      __t = thread(static_cast<F&&>(f), static_cast<A&&>(a)...);
+  }
+  jthread(const jthread&) = delete;
+  jthread& operator=(const jthread&) = delete;
+  jthread(jthread&& o) noexcept : __t(static_cast<thread&&>(o.__t)), __ss(static_cast<stop_source&&>(o.__ss)) {}
+  jthread& operator=(jthread&& o) noexcept {
+    if (this == &o) return *this;
+    if (__t.joinable()) {
+      request_stop();
+      join();
+    }
+    __t = static_cast<thread&&>(o.__t);
+    __ss = static_cast<stop_source&&>(o.__ss);
+    return *this;
+  }
+  void swap(jthread& o) noexcept {
+    __t.swap(o.__t);
+    __ss.swap(o.__ss);
+  }
+  friend void swap(jthread& a, jthread& b) noexcept { a.swap(b); }
+  ~jthread() {
+    if (__t.joinable()) {
+      request_stop();
+      join();
+    }
+  }
+  bool joinable() const noexcept { return __t.joinable(); }
+  void join() { __t.join(); }
+  void detach() { __t.detach(); }
+  id get_id() const noexcept { return __t.get_id(); }
+  native_handle_type native_handle() noexcept { return __t.native_handle(); }
+  static unsigned int hardware_concurrency() noexcept { return thread::hardware_concurrency(); }
+  bool request_stop() noexcept { return __ss.request_stop(); }
+  stop_source get_stop_source() noexcept { return __ss; }
+  stop_token get_stop_token() const noexcept { return __ss.get_token(); }
+};
+namespace this_thread {
+inline thread::id get_id() noexcept { return thread::id(_Thrd_id()); }
+}
+#else
 struct thread {
   struct id {
     long __v = 0;
@@ -1277,6 +1553,7 @@ struct jthread {
 namespace this_thread {
 inline thread::id get_id() { return thread::id((long)__ftl_self_tp()); }
 }
+#endif
 template <class C, class Tr> basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, const thread::id& i) {
   if constexpr (is_same_v<basic_ostream<C, Tr>, ostream>) return os << i.__ftl_fmt_text();
   else return i.__v ? os << i.__v : os << i.__ftl_fmt_text().c_str();
@@ -1333,7 +1610,14 @@ template <class T> struct __ftl_fstate {
   void* worker = nullptr;
   void (*release)(__ftl_fstate*) = nullptr;
   ~__ftl_fstate() {
+#if defined(_WIN64)
+    if (worker) {
+      __k32_WaitForSingleObject(worker, 0xffffffffu);
+      __k32_CloseHandle(worker);
+    }
+#else
     if (worker) __ftl_thread_join(worker);
+#endif
     delete value;
     delete deferred;
   }
@@ -1427,7 +1711,7 @@ template <class T> struct __ftl_fbase {
     while (!__s->ready && !__s->abandoned) {
       long left = end - __ftl_now_ns();
       if (left <= 0) return future_status::timeout;
-      __ftl_cond_wait_ns(__s->cv.__c, &__s->m.__s, left);
+      __s->cv.__wait_ns(l, left);
     }
     return future_status::ready;
   }
@@ -1717,7 +2001,10 @@ template <class F, class... A> auto async(launch pol, F&& fn, A&&... a) -> futur
     }
   };
   auto* b = new __ftl_thread_fn<decltype(task)>(std::move(task));
-#if defined(__STDCPP_THREADS__)
+#if defined(_WIN64)
+  if (!((int)pol & 1) || ((int)pol & 2)) s->deferred = b;
+  else s->worker = __ftl_win_thread_start(b).__h;
+#elif defined(__STDCPP_THREADS__)
   if (!((int)pol & 1) || !(s->worker = __ftl_thread_create(&__ftl_thread_entry, b, 0, 0))) s->deferred = b;
   if (!s->worker && ((int)pol & 3) == 1) {
     delete s;

@@ -848,6 +848,10 @@ const char* strerrorname_np(int e) {
   return e >= 0 && e < 134 ? name[e] : 0;
 }
 void* __ftl_aligned(unsigned long al, unsigned long n) {
+#if defined(_WIN64)
+  if (n > 0x7fffffffffffUL || al > 0x7fffffffffffUL) { errno = 12; return 0; }
+  return _aligned_malloc(n ? n : 1, al < 16 ? 16 : al);
+#else
   if (al <= 16) return malloc(n);
   if (n > 0x7fffffffffffUL || al > 0x7fffffffffffUL) { errno = 12; return 0; }
   unsigned long r = (n + al - 1) & ~(al - 1);
@@ -858,6 +862,7 @@ void* __ftl_aligned(unsigned long al, unsigned long n) {
   *(long*)(q - 16) = (long)(q - p) | (254L << 48);
   *(long*)(q - 8) = __FTL_TAG(q);
   return q;
+#endif
 }
 void* __ftl_um_aligned(unsigned long al, unsigned long n) {
   if (al <= 16) return malloc(n);
