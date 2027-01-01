@@ -872,7 +872,8 @@ bool Parser::c_library_function(const Entry& e) const {
     static const u32 sym_abs = interner().intern("abs");
     return e.rt && name && (name == sym_abs || (math_included() && c_function_headers(interner().name(name))));
 #else
-    return at <= pos_ || in_runtime();
+    // A user using-directive cannot affect a deferred runtime body.
+    return !at || (at <= pos_ && !in_runtime());
 #endif
 }
 
