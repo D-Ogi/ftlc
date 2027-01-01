@@ -256,6 +256,27 @@ class ExtFolder {
             }
     }
 
+    // Known-zero bits cannot prove that a negative input is already sign-extended.
+    // Check every incoming value. Stop at a matching extension or a narrow load.
+    // The local budget bounds both cyclic phis and shared expression trees.
+    static bool signed_input(const Inst* v, Ty mem, int& left) {
+        if (v->ty != Ty::I32 || left == 0) return false;
+        --left;
+        if (v->op == Op::SExt8 || (mem == Ty::I16 && (v->op == Op::SExt16 || v->op == Op::ZExt8))) return true;
+        if (v->op == Op::Load)
+            return (v->mem == mem && v->mem_signed) || (mem == Ty::I16 && v->mem == Ty::I8);
+        if (v->op == Op::Const) {
+            i64 limit = mem == Ty::I8 ? 128 : 32768;
+            return v->imm >= -limit && v->imm < limit;
+        }
+        if (v->op == Op::Select)
+            return signed_input(v->ops[1], mem, left) && signed_input(v->ops[2], mem, left);
+        if (v->op != Op::Phi || v->ops.empty()) return false;
+        for (const Inst* input : v->ops)
+            if (!signed_input(input, mem, left)) return false;
+        return true;
+    }
+
     bool rewrite() {
         Vec<u32> uses;
         Replacer rep(f_);
@@ -297,6 +318,13 @@ class ExtFolder {
             if (!is_ext(i->op) || usize(i->id) >= n_) continue;
             Inst* x = i->ops[0];
             if (i->op != Op::SExt && i->op != Op::ZExt && (i->ty != Ty::I32 || x->ty != Ty::I32)) continue;
+            if ((i->op == Op::SExt8 || i->op == Op::SExt16) && (x->op == Op::Select || x->op == Op::Phi)) {
+                int left = 24;
+                if (signed_input(x, i->op == Op::SExt8 ? Ty::I8 : Ty::I16, left)) {
+                    replace(i, x);
+                    continue;
+                }
+            }
             u64 k0 = known_zero(x);
             switch (i->op) {
                 case Op::SExt:
