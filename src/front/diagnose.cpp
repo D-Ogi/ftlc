@@ -683,9 +683,8 @@ void Parser::check_std_prefix(usize at) {
         for (Vec<Type*> todo{c}; c && c->is_struct() && !todo.empty();) {
             Type* k = todo.back();
             todo.pop_back();
-#if FTLC_CUDA
+            // An injected class name can also be the name of a library template.
             if (t.sym == (k->sd->tmpl ? k->sd->tmpl->name : k->sd->ctor_name ? k->sd->ctor_name : k->sd->name)) return;
-#endif
             if (k->sd->outer && k->sd->outer->is_struct()) todo.push_back(k->sd->outer);
             for (const Field& f : k->sd->fields)
                 if (f.name == S___base && Types::display(f.ty).starts_with(inst)) return;
