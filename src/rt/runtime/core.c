@@ -127,6 +127,7 @@ typedef struct __locale_struct* locale_t;
 typedef long long ptrdiff_t;
 void* _aligned_malloc(size_t size, size_t alignment);
 void _aligned_free(void* memblock);
+int* _errno(void);
 #else
 typedef unsigned long size_t;
 typedef long ssize_t;

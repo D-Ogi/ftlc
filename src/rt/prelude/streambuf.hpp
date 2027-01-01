@@ -743,28 +743,28 @@ inline string __ftl_wflt(const basic_string<wchar_t>& s) {
   }
   return __ftl_wnarrow(p, i);
 }
-inline int stoi(const basic_string<wchar_t>& s, unsigned long* idx = nullptr, int base = 10) {
+inline int stoi(const basic_string<wchar_t>& s, size_t* idx = nullptr, int base = 10) {
   return stoi(__ftl_wnum(s, base), idx, base);
 }
-inline long stol(const basic_string<wchar_t>& s, unsigned long* idx = nullptr, int base = 10) {
+inline __ftl_sto_long stol(const basic_string<wchar_t>& s, size_t* idx = nullptr, int base = 10) {
   return stol(__ftl_wnum(s, base), idx, base);
 }
-inline long long stoll(const basic_string<wchar_t>& s, unsigned long* idx = nullptr, int base = 10) {
+inline long long stoll(const basic_string<wchar_t>& s, size_t* idx = nullptr, int base = 10) {
   return stoll(__ftl_wnum(s, base), idx, base);
 }
-inline unsigned long stoul(const basic_string<wchar_t>& s, unsigned long* idx = nullptr, int base = 10) {
+inline __ftl_sto_ulong stoul(const basic_string<wchar_t>& s, size_t* idx = nullptr, int base = 10) {
   return stoul(__ftl_wnum(s, base), idx, base);
 }
-inline unsigned long long stoull(const basic_string<wchar_t>& s, unsigned long* idx = nullptr, int base = 10) {
+inline unsigned long long stoull(const basic_string<wchar_t>& s, size_t* idx = nullptr, int base = 10) {
   return stoull(__ftl_wnum(s, base), idx, base);
 }
-inline double stod(const basic_string<wchar_t>& s, unsigned long* idx = nullptr) {
+inline double stod(const basic_string<wchar_t>& s, size_t* idx = nullptr) {
   return stod(__ftl_wflt(s), idx);
 }
-inline float stof(const basic_string<wchar_t>& s, unsigned long* idx = nullptr) {
+inline float stof(const basic_string<wchar_t>& s, size_t* idx = nullptr) {
   return stof(__ftl_wflt(s), idx);
 }
-inline long double stold(const basic_string<wchar_t>& s, unsigned long* idx = nullptr) {
+inline long double stold(const basic_string<wchar_t>& s, size_t* idx = nullptr) {
   return stold(__ftl_wflt(s), idx);
 }
 template <class C, class Tr = char_traits<C>> class __ftl_ustring_view {

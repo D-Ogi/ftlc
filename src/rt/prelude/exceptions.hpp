@@ -1152,43 +1152,59 @@ inline long __ftl_check_index(long i, long n, int isString) {
   if (range) throw out_of_range(name);
   throw invalid_argument(name);
 }
-template <class R, bool U> R __ftl_stoa(const char* name, const string& s, unsigned long* idx, int base, bool int_range = false) {
+#if defined(_WIN64)
+// The hosted CRT uses LLP64 and reports conversion errors in its own TLS slot.
+using __ftl_sto_long = __ftl_win_long;
+using __ftl_sto_ulong = __ftl_win_ulong;
+inline int& __ftl_sto_errno() { return *_errno(); }
+#else
+using __ftl_sto_long = long;
+using __ftl_sto_ulong = unsigned long;
+inline int& __ftl_sto_errno() { return errno; }
+#endif
+template <class R, bool U> R __ftl_stoa(const char* name, const string& s, size_t* idx, int base, bool int_range = false) {
   const char* p = s.c_str();
   char* end;
-  int saved = errno;
-  errno = 0;
-  long v = U ? (long)strtoul(p, &end, base) : strtol(p, &end, base);
+  int& err = __ftl_sto_errno();
+  int saved = err;
+  err = 0;
+  conditional_t<is_same_v<R, int>, __ftl_sto_long, R> v;
+  if constexpr (is_same_v<R, unsigned long long>) v = strtoull(p, &end, base);
+  else if constexpr (is_same_v<R, long long>) v = strtoll(p, &end, base);
+  else if constexpr (U) v = (__ftl_sto_ulong)strtoul(p, &end, base);
+  else v = (__ftl_sto_long)strtol(p, &end, base);
   if (end == p) {
     if (base == 1 || base < 0 || base > 36) return 0;
     __ftl_sto_fail(name, false);
   }
-  if (errno == 34 || (int_range && (v < -2147483648L || v > 2147483647L))) __ftl_sto_fail(name, true);
-  if (errno == 0) errno = saved;
-  if (idx) *idx = (unsigned long)(end - p);
+  if (err == 34 || (int_range && (v < -2147483648L || v > 2147483647L))) __ftl_sto_fail(name, true);
+  if (err == 0) err = saved;
+  if (idx) *idx = (size_t)(end - p);
   return (R)v;
 }
-template <class R> R __ftl_stof(const char* name, const string& s, unsigned long* idx) {
+template <class R> R __ftl_stof(const char* name, const string& s, size_t* idx) {
   const char* p = s.c_str();
   char* end;
-  int saved = errno;
-  errno = 0;
+  int& err = __ftl_sto_errno();
+  int saved = err;
+  err = 0;
   R v;
   if constexpr (is_same_v<R, long double>) v = strtold(p, &end);
   else v = is_same_v<R, float> ? (R)strtof(p, &end) : (R)strtod(p, &end);
   if (end == p) __ftl_sto_fail(name, false);
-  if (errno == 34) __ftl_sto_fail(name, true);
-  if (errno == 0) errno = saved;
-  if (idx) *idx = (unsigned long)(end - p);
+  if (err == 34) __ftl_sto_fail(name, true);
+  if (err == 0) err = saved;
+  if (idx) *idx = (size_t)(end - p);
   return v;
 }
-inline int stoi(const string& s, unsigned long* idx = nullptr, int base = 10) { return __ftl_stoa<int, false>("stoi", s, idx, base, true); }
-inline long stol(const string& s, unsigned long* idx = nullptr, int base = 10) { return __ftl_stoa<long, false>("stol", s, idx, base); }
-inline long long stoll(const string& s, unsigned long* idx = nullptr, int base = 10) { return __ftl_stoa<long long, false>("stoll", s, idx, base); }
-inline unsigned long stoul(const string& s, unsigned long* idx = nullptr, int base = 10) { return __ftl_stoa<unsigned long, true>("stoul", s, idx, base); }
-inline unsigned long long stoull(const string& s, unsigned long* idx = nullptr, int base = 10) { return __ftl_stoa<unsigned long long, true>("stoull", s, idx, base); }
-inline double stod(const string& s, unsigned long* idx = nullptr) { return __ftl_stof<double>("stod", s, idx); }
-inline float stof(const string& s, unsigned long* idx = nullptr) { return __ftl_stof<float>("stof", s, idx); }
-inline long double stold(const string& s, unsigned long* idx = nullptr) { return __ftl_stof<long double>("stold", s, idx); }
+inline int stoi(const string& s, size_t* idx = nullptr, int base = 10) { return __ftl_stoa<int, false>("stoi", s, idx, base, true); }
+inline __ftl_sto_long stol(const string& s, size_t* idx = nullptr, int base = 10) { return __ftl_stoa<__ftl_sto_long, false>("stol", s, idx, base); }
+inline long long stoll(const string& s, size_t* idx = nullptr, int base = 10) { return __ftl_stoa<long long, false>("stoll", s, idx, base); }
+inline __ftl_sto_ulong stoul(const string& s, size_t* idx = nullptr, int base = 10) { return __ftl_stoa<__ftl_sto_ulong, true>("stoul", s, idx, base); }
+inline unsigned long long stoull(const string& s, size_t* idx = nullptr, int base = 10) { return __ftl_stoa<unsigned long long, true>("stoull", s, idx, base); }
+inline double stod(const string& s, size_t* idx = nullptr) { return __ftl_stof<double>("stod", s, idx); }
+inline float stof(const string& s, size_t* idx = nullptr) { return __ftl_stof<float>("stof", s, idx); }
+inline long double stold(const string& s, size_t* idx = nullptr) { return __ftl_stof<long double>("stold", s, idx); }
 template <class T> bool operator==(const vector<T>& a, const vector<T>& b) {
   if (a.size() != b.size()) return false;
   if constexpr (is_integral_v<T> || is_pointer_v<T>)
