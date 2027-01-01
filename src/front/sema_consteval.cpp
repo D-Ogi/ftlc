@@ -658,16 +658,17 @@ struct ConstEval {
             if (!c->clist().empty()) end_scope(c, true);
         }
     }
-    static bool extended(const Expr* x, const Var* t) {
+    template <class Match>
+    static bool extended(const Expr* x, const Match& match) {
         while (x) switch (x->kind) {
-            case ExprKind::Var: return x->var == t;
+            case ExprKind::Var: return match(x->var);
             case ExprKind::Cast: case ExprKind::AddrOf: case ExprKind::Deref: case ExprKind::Member: case ExprKind::Desig: x = x->a; break;
             case ExprKind::Comma: case ExprKind::Assign:
-                if (extended(x->a, t)) return true;
+                if (extended(x->a, match)) return true;
                 x = x->b;
                 break;
-            case ExprKind::Cond: return extended(x->b, t) || extended(x->c, t);
-            case ExprKind::InitList: return any_of(x->args(), [&](const Expr* a) { return extended(a, t); });
+            case ExprKind::Cond: return extended(x->b, match) || extended(x->c, match);
+            case ExprKind::InitList: return any_of(x->args(), [&](const Expr* a) { return extended(a, match); });
             default: return false;
         }
         return false;
@@ -676,11 +677,21 @@ struct ConstEval {
         return env.size() > mark + (env.size() > mark && env[mark].v == s->var && s->var);
     }
     [[gnu::noinline]] void end_temps(usize mark, const Stmt* s) {
+        // Share the walk for large initializers. Small expressions can stop at the first match.
+        UnorderedSet<const Var*> kept;
+        const bool index = s->expr && env.size() > mark + 8;
+        if (index) {
+            extended(s->expr, [&](const Var* v) {
+                if (v && v->is_temp) kept.insert(v);
+                return false;
+            });
+        }
         for (usize k = mark; k < env.size(); ++k) {
             Slot& sl = env[k];
             if (!sl.v || !sl.v->is_temp || sl.b == reg || sl.b >= mem.size() || sl.v == s->var) continue;
             Blk& B = mem[sl.b];
-            if (B.opaque || B.lasting || (s->expr && extended(s->expr, sl.v))) continue;
+            if (B.opaque || B.lasting) continue;
+            if (index ? kept.contains(sl.v) : extended(s->expr, [&](const Var* v) { return v == sl.v; })) continue;
             B.opaque = B.dead = true;
             B.ended = 3;
         }

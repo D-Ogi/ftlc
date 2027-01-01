@@ -4,3 +4,4 @@ mobius, mobius/ftlc, 086073483344f147d8c0e032c87dd82271c4a847 (drive-absolute he
 thejacket, thejacket/ftlc, 499db8003b326a2b42b0ec00251ab7a013e9adf2 (Win64 record imports and tests adapted to the current IR and clang-cl).
 Martin Griffiths (martindgriffiths), rysana-os/ftlc issue 2409, ftlc_0.5.10_full_coff_elf.patch (MIT, see LICENSE), adapted to 0.5.11. https://github.com/rysana-os/ftlc/issues/2409
 String append after move: independent implementation in FTLC 0.5.11 (MIT with runtime exception). Performance report by tejasPhaveri, https://github.com/rysana-os/ftlc/issues/2424
+Constant evaluation of large initializers: independent implementation in FTLC 0.5.11 (MIT with runtime exception). Report by tejasPhaveri, https://github.com/rysana-os/ftlc/issues/2437
