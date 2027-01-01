@@ -160,7 +160,27 @@ static bool win64_byval_in_reg(const Type* p) {
     const Type* t = p->base;
     if (!t->is_struct() || !t->sd) return false;
     if (t->size != 1 && t->size != 2 && t->size != 4 && t->size != 8) return false;
-    return trivially_copyable(const_cast<Type*>(t));
+    const StructDef* sd = t->sd;
+    if (sd->polymorphic || !sd->vbases.empty() || (sd->dtor && !sd->dtor->defaulted)) return false;
+    for (Func* m : sd->methods.all()) {
+        if (m->implicit || m->defaulted || m->ineligible) continue;
+        if (m->is_ctor) {
+            usize i = m->hidden + (m->xobj ? 1 : 0);
+            if (m->ty && i < m->ty->params.size()) {
+                const Type* arg = m->ty->params[i];
+                if (arg->kind == TypeKind::Ref && !arg->copy_in && arg->base->is_struct() && arg->base->sd == sd)
+                    return false;
+            }
+        }
+    }
+    if (trivially_copyable(const_cast<Type*>(t))) return true;
+    // A user-written assignment operator changes C++ trivial-copyability,
+    // but does not change how a trivial copy constructor passes this value.
+    for (const BaseSpec& b : sd->bases)
+        if (!trivially_copyable(b.ty)) return false;
+    for (const Field& f : sd->fields)
+        if (!trivially_copyable(f.ty)) return false;
+    return true;
 }
 #endif
 
