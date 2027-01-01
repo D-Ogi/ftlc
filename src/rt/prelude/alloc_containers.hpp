@@ -1007,7 +1007,7 @@ template <class T, class A> class vector : public __ftl_seq_ops<vector<T, A>> {
 public:
   using value_type = T;
   using allocator_type = A;
-  using size_type = unsigned long;
+  using size_type = size_t;
   using difference_type = long;
   using reference = T&;
   using const_reference = const T&;
@@ -1110,9 +1110,9 @@ public:
   __ftl_rev<const T> rend() const noexcept { return __ftl_make_rev((const T*)__b); }
   __ftl_rev<const T> crbegin() const noexcept { return __ftl_make_rev((const T*)__e); }
   __ftl_rev<const T> crend() const noexcept { return __ftl_make_rev((const T*)__b); }
-  unsigned long size() const noexcept { return static_cast<unsigned long>(__e - __b); }
-  unsigned long capacity() const noexcept { return static_cast<unsigned long>(__c - __b); }
-  unsigned long max_size() const noexcept {
+  size_type size() const noexcept { return static_cast<size_type>(__e - __b); }
+  size_type capacity() const noexcept { return static_cast<size_type>(__c - __b); }
+  size_type max_size() const noexcept {
     unsigned long m = __AT::max_size(__a), d = 0x7fffffffffffffffUL / sizeof(T);
     return m < d ? m : d;
   }
@@ -1434,7 +1434,7 @@ public:
   using traits_type = Tr;
   using value_type = C;
   using allocator_type = A;
-  using size_type = unsigned long;
+  using size_type = size_t;
   using difference_type = long;
   using reference = C&;
   using const_reference = const C&;
@@ -1444,7 +1444,7 @@ public:
   using const_iterator = __ftl_contig_iter<const C>;
   using reverse_iterator = std::reverse_iterator<iterator>;
   using const_reverse_iterator = std::reverse_iterator<const_iterator>;
-  static constexpr unsigned long npos = ~0ul;
+  static constexpr size_type npos = ~0ul;
   __ftl_astring() noexcept(is_nothrow_default_constructible_v<A>) { __local[0] = C(); }
   explicit __ftl_astring(const A& a) noexcept : __a(a) { __local[0] = C(); }
   __ftl_astring(const C* s, const A& a = A()) : __a(a) { __init(s, Tr::length(s)); }
@@ -1563,10 +1563,10 @@ public:
   C* data() noexcept { return __is_heap() ? __p : __local; }
   const C* data() const noexcept { return __is_heap() ? __p : __local; }
   const C* c_str() const noexcept { return data(); }
-  unsigned long size() const noexcept { return __n; }
-  unsigned long length() const noexcept { return __n; }
-  unsigned long capacity() const noexcept { return __is_heap() ? __cap : __lc; }
-  unsigned long max_size() const noexcept {
+  size_type size() const noexcept { return __n; }
+  size_type length() const noexcept { return __n; }
+  size_type capacity() const noexcept { return __is_heap() ? __cap : __lc; }
+  size_type max_size() const noexcept {
     unsigned long m = __AT::max_size(__a), d = 0x7fffffffffffffffUL / sizeof(C);
     return (m < d ? m : d) - 1;
   }
@@ -1787,7 +1787,7 @@ public:
     __check(pos, "basic_string::substr: __pos (which is %lu) > this->size() (which is %lu)");
     return __ftl_astring(data() + pos, n < __n - pos ? n : __n - pos);
   }
-  unsigned long copy(C* d, unsigned long n, unsigned long pos = 0) const {
+  size_type copy(C* d, unsigned long n, unsigned long pos = 0) const {
     __check(pos, "basic_string::copy: __pos (which is %lu) > this->size() (which is %lu)");
     if (n > __n - pos) n = __n - pos;
     if (n) __builtin_memcpy(d, data() + pos, n * sizeof(C));
@@ -1812,26 +1812,26 @@ public:
     __ftl_aswap(__a, o.__a);
   }
   friend void swap(__ftl_astring& a, __ftl_astring& b) noexcept { a.swap(b); }
-  unsigned long find(__sv v, unsigned long pos = 0) const noexcept { return __sv(*this).find(v, pos); }
-  unsigned long find(const C* s, unsigned long pos = 0) const { return __sv(*this).find(__sv(s), pos); }
-  unsigned long find(C c, unsigned long pos = 0) const noexcept { return __sv(*this).find(c, pos); }
-  unsigned long rfind(__sv v, unsigned long pos = npos) const noexcept { return __sv(*this).rfind(v, pos); }
-  unsigned long rfind(const C* s, unsigned long pos = npos) const { return __sv(*this).rfind(__sv(s), pos); }
-  unsigned long rfind(C c, unsigned long pos = npos) const noexcept { return __sv(*this).rfind(c, pos); }
-  unsigned long find_first_of(__sv v, unsigned long pos = 0) const noexcept { return __sv(*this).find_first_of(v, pos); }
-  unsigned long find_first_of(C c, unsigned long pos = 0) const noexcept { return __sv(*this).find(c, pos); }
-  unsigned long find_last_of(__sv v, unsigned long pos = npos) const noexcept { return __sv(*this).find_last_of(v, pos); }
-  unsigned long find_last_of(C c, unsigned long pos = npos) const noexcept { return __sv(*this).rfind(c, pos); }
-  unsigned long find_first_not_of(__sv v, unsigned long pos = 0) const noexcept { return __sv(*this).find_first_not_of(v, pos); }
-  unsigned long find_last_not_of(__sv v, unsigned long pos = npos) const noexcept { return __sv(*this).find_last_not_of(v, pos); }
-  unsigned long find_first_not_of(C c, unsigned long pos = 0) const noexcept { return __sv(*this).find_first_not_of(__sv(&c, 1), pos); }
-  unsigned long find_last_not_of(C c, unsigned long pos = npos) const noexcept { return __sv(*this).find_last_not_of(__sv(&c, 1), pos); }
-  unsigned long find(const C* s, unsigned long pos, unsigned long n) const { return find(__sv(s, n), pos); }
-  unsigned long rfind(const C* s, unsigned long pos, unsigned long n) const { return rfind(__sv(s, n), pos); }
-  unsigned long find_first_of(const C* s, unsigned long pos, unsigned long n) const { return find_first_of(__sv(s, n), pos); }
-  unsigned long find_last_of(const C* s, unsigned long pos, unsigned long n) const { return find_last_of(__sv(s, n), pos); }
-  unsigned long find_first_not_of(const C* s, unsigned long pos, unsigned long n) const { return find_first_not_of(__sv(s, n), pos); }
-  unsigned long find_last_not_of(const C* s, unsigned long pos, unsigned long n) const { return find_last_not_of(__sv(s, n), pos); }
+  size_type find(__sv v, unsigned long pos = 0) const noexcept { return __sv(*this).find(v, pos); }
+  size_type find(const C* s, unsigned long pos = 0) const { return __sv(*this).find(__sv(s), pos); }
+  size_type find(C c, unsigned long pos = 0) const noexcept { return __sv(*this).find(c, pos); }
+  size_type rfind(__sv v, unsigned long pos = npos) const noexcept { return __sv(*this).rfind(v, pos); }
+  size_type rfind(const C* s, unsigned long pos = npos) const { return __sv(*this).rfind(__sv(s), pos); }
+  size_type rfind(C c, unsigned long pos = npos) const noexcept { return __sv(*this).rfind(c, pos); }
+  size_type find_first_of(__sv v, unsigned long pos = 0) const noexcept { return __sv(*this).find_first_of(v, pos); }
+  size_type find_first_of(C c, unsigned long pos = 0) const noexcept { return __sv(*this).find(c, pos); }
+  size_type find_last_of(__sv v, unsigned long pos = npos) const noexcept { return __sv(*this).find_last_of(v, pos); }
+  size_type find_last_of(C c, unsigned long pos = npos) const noexcept { return __sv(*this).rfind(c, pos); }
+  size_type find_first_not_of(__sv v, unsigned long pos = 0) const noexcept { return __sv(*this).find_first_not_of(v, pos); }
+  size_type find_last_not_of(__sv v, unsigned long pos = npos) const noexcept { return __sv(*this).find_last_not_of(v, pos); }
+  size_type find_first_not_of(C c, unsigned long pos = 0) const noexcept { return __sv(*this).find_first_not_of(__sv(&c, 1), pos); }
+  size_type find_last_not_of(C c, unsigned long pos = npos) const noexcept { return __sv(*this).find_last_not_of(__sv(&c, 1), pos); }
+  size_type find(const C* s, unsigned long pos, unsigned long n) const { return find(__sv(s, n), pos); }
+  size_type rfind(const C* s, unsigned long pos, unsigned long n) const { return rfind(__sv(s, n), pos); }
+  size_type find_first_of(const C* s, unsigned long pos, unsigned long n) const { return find_first_of(__sv(s, n), pos); }
+  size_type find_last_of(const C* s, unsigned long pos, unsigned long n) const { return find_last_of(__sv(s, n), pos); }
+  size_type find_first_not_of(const C* s, unsigned long pos, unsigned long n) const { return find_first_not_of(__sv(s, n), pos); }
+  size_type find_last_not_of(const C* s, unsigned long pos, unsigned long n) const { return find_last_not_of(__sv(s, n), pos); }
   int compare(__sv v) const noexcept { return __sv(*this).compare(v); }
   int compare(const C* s) const { return __sv(*this).compare(__sv(s)); }
   int compare(unsigned long pos, unsigned long n, __sv v) const { return __sv(*this).substr(pos, n).compare(v); }

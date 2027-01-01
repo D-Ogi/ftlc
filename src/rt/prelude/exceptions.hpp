@@ -368,7 +368,7 @@ template <class V> concept __ftl_string_source = is_convertible_v<const V&, stri
 [[ftl::hooks(lib_str_members = __ftl_str_members)]];
 template <class C> struct __ftl_str_members {
   using __ftl_lazy_members = void;
-  using N = unsigned long;
+  using N = size_t;
   using P = const C*;
   static constexpr N npos = (N)-1;
   template <class A = allocator<C>> void __ftl_construct(N, C);
@@ -608,9 +608,9 @@ template <class C> struct __ftl_str_members {
   long __n, __cap;
   __ftl_string* __r() { return (__ftl_string*)(void*)this; }
   const string& __s() const { return *(const string*)(const void*)this; }
-  unsigned long max_size() const noexcept { return 0x7fffffffffffffffUL / sizeof(C) - 1; }
+  N max_size() const noexcept { return 0x7fffffffffffffffUL / sizeof(C) - 1; }
   allocator<C> get_allocator() const noexcept { return allocator<C>(); }
-  unsigned long copy(char* d, unsigned long n, unsigned long pos = 0) const {
+  N copy(char* d, N n, N pos = 0) const {
     __ftl_str_range(pos, __s().size(), "copy");
     string_view s = __s();
     if (n > s.size() - pos) n = s.size() - pos;

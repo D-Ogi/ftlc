@@ -221,9 +221,9 @@ class string_view {
   typedef char_traits<char> traits_type;
   typedef __ftl_rev<const char> reverse_iterator;
   typedef __ftl_rev<const char> const_reverse_iterator;
-  typedef unsigned long size_type;
+  typedef size_t size_type;
   typedef long difference_type;
-  static constexpr unsigned long npos = (unsigned long)-1;
+  static constexpr size_type npos = (unsigned long)-1;
   constexpr string_view() noexcept : __p(nullptr), __n(0) {}
   constexpr string_view(const char* p, unsigned long n) : __p(p), __n(n) {}
   constexpr string_view(const char* p) : __p(p), __n(strlen(p)) {}
@@ -241,9 +241,9 @@ class string_view {
   __ftl_rev<const char> rend() const { return __ftl_make_rev(__p); }
   __ftl_rev<const char> crbegin() const { return __ftl_make_rev(__p + __n); }
   __ftl_rev<const char> crend() const { return __ftl_make_rev(__p); }
-  constexpr unsigned long size() const { return __n; }
-  constexpr unsigned long length() const { return __n; }
-  constexpr unsigned long max_size() const { return 0x3ffffffffffffffbUL; }
+  constexpr size_type size() const { return __n; }
+  constexpr size_type length() const { return __n; }
+  constexpr size_type max_size() const { return 0x3ffffffffffffffbUL; }
   constexpr bool empty() const { return __n == 0; }
   constexpr const char& operator[](unsigned long i) const { return __p[(__builtin_ftl_hardened() ? __ftl_hard_index((long)i, (long)__n) : (long)i)]; }
   constexpr const char& at(unsigned long i) const {
@@ -260,7 +260,7 @@ class string_view {
     *this = o;
     o = t;
   }
-  unsigned long copy(char* d, unsigned long k, unsigned long pos = 0) const {
+  size_type copy(char* d, unsigned long k, unsigned long pos = 0) const {
     if (pos > __n) __ftl_sv_range("basic_string_view::copy: __pos (which is %lu) > __size (which is %lu)", pos, __n);
     if (k > __n - pos) k = __n - pos;
     memcpy(d, __p + pos, k);
@@ -290,33 +290,33 @@ class string_view {
   constexpr bool contains(string_view x) const { return __ftl_find_raw(__p, __n, x.__p, x.__n, 0) >= 0; }
   constexpr bool contains(char c) const { return __ftl_find_raw(__p, __n, &c, 1, 0) >= 0; }
   constexpr bool contains(const char* s) const { return contains(string_view(s)); }
-  constexpr unsigned long find(string_view x, unsigned long pos = 0) const { return __ftl_find_raw(__p, __n, x.__p, x.__n, pos); }
-  constexpr unsigned long find(char c, unsigned long pos = 0) const {
+  constexpr size_type find(string_view x, unsigned long pos = 0) const { return __ftl_find_raw(__p, __n, x.__p, x.__n, pos); }
+  constexpr size_type find(char c, unsigned long pos = 0) const {
     if (pos >= __n) return -1;
     return __ftl_index_of(__p, pos, __n, c);
   }
-  constexpr unsigned long find(const char* s, unsigned long pos, unsigned long k) const { return __ftl_find_raw(__p, __n, s, k, pos); }
-  constexpr unsigned long find(const char* s, unsigned long pos = 0) const { return __ftl_find_raw(__p, __n, s, strlen(s), pos); }
-  constexpr unsigned long rfind(string_view x, unsigned long pos = (unsigned long)-1) const { return __ftl_sv_rfind(__p, __n, x.__p, x.__n, pos); }
-  constexpr unsigned long rfind(char c, unsigned long pos = (unsigned long)-1) const { return __ftl_sv_rfind_char(__p, __n, c, pos); }
-  constexpr unsigned long rfind(const char* s, unsigned long pos, unsigned long k) const { return __ftl_sv_rfind(__p, __n, s, k, pos); }
-  constexpr unsigned long rfind(const char* s, unsigned long pos = (unsigned long)-1) const { return __ftl_sv_rfind(__p, __n, s, strlen(s), pos); }
-  constexpr unsigned long find_first_of(string_view x, unsigned long pos = 0) const { return __ftl_sv_find_of(__p, __n, x.__p, x.__n, pos, true, true); }
-  constexpr unsigned long find_first_of(char c, unsigned long pos = 0) const { return __ftl_sv_find_char_of(__p, __n, c, pos, true, true); }
-  constexpr unsigned long find_first_of(const char* s, unsigned long pos, unsigned long k) const { return __ftl_sv_find_of(__p, __n, s, k, pos, true, true); }
-  constexpr unsigned long find_first_of(const char* s, unsigned long pos = 0) const { return __ftl_sv_find_of(__p, __n, s, strlen(s), pos, true, true); }
-  constexpr unsigned long find_last_of(string_view x, unsigned long pos = (unsigned long)-1) const { return __ftl_sv_find_of(__p, __n, x.__p, x.__n, pos, true, false); }
-  constexpr unsigned long find_last_of(char c, unsigned long pos = (unsigned long)-1) const { return __ftl_sv_find_char_of(__p, __n, c, pos, true, false); }
-  constexpr unsigned long find_last_of(const char* s, unsigned long pos, unsigned long k) const { return __ftl_sv_find_of(__p, __n, s, k, pos, true, false); }
-  constexpr unsigned long find_last_of(const char* s, unsigned long pos = (unsigned long)-1) const { return __ftl_sv_find_of(__p, __n, s, strlen(s), pos, true, false); }
-  constexpr unsigned long find_first_not_of(string_view x, unsigned long pos = 0) const { return __ftl_sv_find_of(__p, __n, x.__p, x.__n, pos, false, true); }
-  constexpr unsigned long find_first_not_of(char c, unsigned long pos = 0) const { return __ftl_sv_find_char_of(__p, __n, c, pos, false, true); }
-  constexpr unsigned long find_first_not_of(const char* s, unsigned long pos, unsigned long k) const { return __ftl_sv_find_of(__p, __n, s, k, pos, false, true); }
-  constexpr unsigned long find_first_not_of(const char* s, unsigned long pos = 0) const { return __ftl_sv_find_of(__p, __n, s, strlen(s), pos, false, true); }
-  constexpr unsigned long find_last_not_of(string_view x, unsigned long pos = (unsigned long)-1) const { return __ftl_sv_find_of(__p, __n, x.__p, x.__n, pos, false, false); }
-  constexpr unsigned long find_last_not_of(char c, unsigned long pos = (unsigned long)-1) const { return __ftl_sv_find_char_of(__p, __n, c, pos, false, false); }
-  constexpr unsigned long find_last_not_of(const char* s, unsigned long pos, unsigned long k) const { return __ftl_sv_find_of(__p, __n, s, k, pos, false, false); }
-  constexpr unsigned long find_last_not_of(const char* s, unsigned long pos = (unsigned long)-1) const { return __ftl_sv_find_of(__p, __n, s, strlen(s), pos, false, false); }
+  constexpr size_type find(const char* s, unsigned long pos, unsigned long k) const { return __ftl_find_raw(__p, __n, s, k, pos); }
+  constexpr size_type find(const char* s, unsigned long pos = 0) const { return __ftl_find_raw(__p, __n, s, strlen(s), pos); }
+  constexpr size_type rfind(string_view x, unsigned long pos = (unsigned long)-1) const { return __ftl_sv_rfind(__p, __n, x.__p, x.__n, pos); }
+  constexpr size_type rfind(char c, unsigned long pos = (unsigned long)-1) const { return __ftl_sv_rfind_char(__p, __n, c, pos); }
+  constexpr size_type rfind(const char* s, unsigned long pos, unsigned long k) const { return __ftl_sv_rfind(__p, __n, s, k, pos); }
+  constexpr size_type rfind(const char* s, unsigned long pos = (unsigned long)-1) const { return __ftl_sv_rfind(__p, __n, s, strlen(s), pos); }
+  constexpr size_type find_first_of(string_view x, unsigned long pos = 0) const { return __ftl_sv_find_of(__p, __n, x.__p, x.__n, pos, true, true); }
+  constexpr size_type find_first_of(char c, unsigned long pos = 0) const { return __ftl_sv_find_char_of(__p, __n, c, pos, true, true); }
+  constexpr size_type find_first_of(const char* s, unsigned long pos, unsigned long k) const { return __ftl_sv_find_of(__p, __n, s, k, pos, true, true); }
+  constexpr size_type find_first_of(const char* s, unsigned long pos = 0) const { return __ftl_sv_find_of(__p, __n, s, strlen(s), pos, true, true); }
+  constexpr size_type find_last_of(string_view x, unsigned long pos = (unsigned long)-1) const { return __ftl_sv_find_of(__p, __n, x.__p, x.__n, pos, true, false); }
+  constexpr size_type find_last_of(char c, unsigned long pos = (unsigned long)-1) const { return __ftl_sv_find_char_of(__p, __n, c, pos, true, false); }
+  constexpr size_type find_last_of(const char* s, unsigned long pos, unsigned long k) const { return __ftl_sv_find_of(__p, __n, s, k, pos, true, false); }
+  constexpr size_type find_last_of(const char* s, unsigned long pos = (unsigned long)-1) const { return __ftl_sv_find_of(__p, __n, s, strlen(s), pos, true, false); }
+  constexpr size_type find_first_not_of(string_view x, unsigned long pos = 0) const { return __ftl_sv_find_of(__p, __n, x.__p, x.__n, pos, false, true); }
+  constexpr size_type find_first_not_of(char c, unsigned long pos = 0) const { return __ftl_sv_find_char_of(__p, __n, c, pos, false, true); }
+  constexpr size_type find_first_not_of(const char* s, unsigned long pos, unsigned long k) const { return __ftl_sv_find_of(__p, __n, s, k, pos, false, true); }
+  constexpr size_type find_first_not_of(const char* s, unsigned long pos = 0) const { return __ftl_sv_find_of(__p, __n, s, strlen(s), pos, false, true); }
+  constexpr size_type find_last_not_of(string_view x, unsigned long pos = (unsigned long)-1) const { return __ftl_sv_find_of(__p, __n, x.__p, x.__n, pos, false, false); }
+  constexpr size_type find_last_not_of(char c, unsigned long pos = (unsigned long)-1) const { return __ftl_sv_find_char_of(__p, __n, c, pos, false, false); }
+  constexpr size_type find_last_not_of(const char* s, unsigned long pos, unsigned long k) const { return __ftl_sv_find_of(__p, __n, s, k, pos, false, false); }
+  constexpr size_type find_last_not_of(const char* s, unsigned long pos = (unsigned long)-1) const { return __ftl_sv_find_of(__p, __n, s, strlen(s), pos, false, false); }
 };
 inline bool operator==(string_view a, string_view b) { return __ftl_sv_eq(a.__p, a.__n, b.__p, b.__n); }
 inline bool operator!=(string_view a, string_view b) { return !__ftl_sv_eq(a.__p, a.__n, b.__p, b.__n); }
@@ -566,7 +566,7 @@ template <class T, unsigned long N>
 struct array {
   using __ftl_lazy_members = void;
   typedef T value_type;
-  typedef unsigned long size_type;
+  typedef size_t size_type;
   typedef long difference_type;
   typedef T& reference;
   typedef const T& const_reference;
@@ -584,7 +584,7 @@ struct array {
     return __a[i];
   }
   const T& at(long i) const { return const_cast<array*>(this)->at(i); }
-  unsigned long size() const { return N; }
+  size_type size() const { return N; }
   bool empty() const { return N == 0; }
   T* begin() { return &__a[0]; }
   T* end() { return &__a[0] + N; }
@@ -592,7 +592,7 @@ struct array {
   const T* end() const { return &__a[0] + N; }
   const T* cbegin() const { return &__a[0]; }
   const T* cend() const { return &__a[0] + N; }
-  unsigned long max_size() const { return N; }
+  size_type max_size() const { return N; }
   void swap(array& o) noexcept(N == 0 || is_nothrow_swappable_v<T>) {
     for (unsigned long i = 0; i < N; i++) __ftl_adl_swap(__a[i], o.__a[i]);
   }

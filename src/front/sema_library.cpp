@@ -820,7 +820,7 @@ Expr* Parser::string_method_on(Expr* s, StringView name, Vec<Expr*>& args, SrcLo
             {addr_of(s), binary(ExprKind::Sub, cast(str_size(s), long_type), int_lit(1, long_type), loc)}, loc
         ), void_type);
     if (name == "clear") return cast(rt_call(HookId::rt_str_setlen, {addr_of(s), int_lit(0, long_type)}, loc), void_type);
-    if (name == "capacity") return cast(rt_call(HookId::rt_str_capacity, {addr_of(s)}, loc), ulong_type);
+    if (name == "capacity") return cast(rt_call(HookId::rt_str_capacity, {addr_of(s)}, loc), size_result_type());
     if (name == "swap") return swap_bits(s, arg_at(args, 0), string_type, loc);
     return require_owning_member(s, name, args, loc);
 }
@@ -1613,7 +1613,7 @@ Expr* Parser::vector_method(Expr* v, StringView name, Vec<Expr*>& args, SrcLoc l
     if (name == "clear") return cast(assign(vec_size(v), int_lit(0, ulong_type)), void_type);
     if (Expr* r = owning_observer(v, name, args, loc)) return r;
     if (Expr* d = name == "data" ? vec_data(v) : nullptr) return un(ExprKind::Cast, d->ty, d);
-    if (name == "capacity") return un(ExprKind::Cast, ulong_type, vec_word(v, HookId::vec_cap));
+    if (name == "capacity") return un(ExprKind::Cast, size_result_type(), vec_word(v, HookId::vec_cap));
     if (name == "swap" && args.size() == 2 && et->kind == TypeKind::Bool)
         return bool_elem_swap(args[0], args[1], et, loc);
     if (name == "swap") return swap_bits(v, arg_at(args, 0), v->ty, loc);

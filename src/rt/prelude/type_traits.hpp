@@ -1663,7 +1663,7 @@ template <class T, class Self> struct __ftl_owning_ops {
   using __ftl_lazy_members = void;
   using value_type = T;
   using allocator_type = allocator<T>;
-  using size_type = unsigned long;
+  using size_type = size_t;
   using difference_type = long;
   using reference = T&;
   using const_reference = conditional_t<is_same_v<T, bool>, bool, const T&>;
@@ -1671,8 +1671,8 @@ template <class T, class Self> struct __ftl_owning_ops {
   using const_pointer = const T*;
   using iterator = __ftl_contig_iter<T>;
   using const_iterator = __ftl_contig_iter<const T>;
-  unsigned long size() const noexcept;
-  unsigned long capacity() const noexcept;
+  size_type size() const noexcept;
+  size_type capacity() const noexcept;
   bool empty() const noexcept;
   void clear() noexcept;
   void pop_back() noexcept;
@@ -1715,7 +1715,7 @@ template <class T> struct __ftl_vec_members {
   void flip() requires is_same_v<T, bool> {
     for (long k = 0; k < __n; k++) __p[k] = !__p[k];
   }
-  unsigned long max_size() const noexcept { return 0x7fffffffffffffffUL / sizeof(T); }
+  size_t max_size() const noexcept { return 0x7fffffffffffffffUL / sizeof(T); }
   allocator<T> get_allocator() const noexcept { return allocator<T>(); }
   void assign(unsigned long n, const T& x) {
     if (n > max_size()) throw length_error("cannot create std::vector larger than max_size()");
@@ -2249,7 +2249,7 @@ template <class E> constexpr __ftl_rev<const E> rend(initializer_list<E> il) noe
 template <class C> constexpr auto crbegin(const C& c) noexcept(noexcept(std::rbegin(c))) -> decltype(std::rbegin(c)) { return std::rbegin(c); }
 template <class C> constexpr auto crend(const C& c) noexcept(noexcept(std::rend(c))) -> decltype(std::rend(c)) { return std::rend(c); }
 template <class C> constexpr auto size(const C& c) noexcept(noexcept(c.size())) -> __ftl_m_size<const C> { return c.size(); }
-template <class T, unsigned long N> constexpr unsigned long size(const T (&)[N]) noexcept { return N; }
+template <class T, unsigned long N> constexpr size_t size(const T (&)[N]) noexcept { return N; }
 template <class C> constexpr auto ssize(const C& c) noexcept(noexcept(c.size())) -> common_type_t<long, make_signed_t<__ftl_m_size<const C>>> {
   return static_cast<common_type_t<long, make_signed_t<decltype(c.size())>>>(c.size());
 }

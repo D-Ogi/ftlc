@@ -92,7 +92,7 @@ Expr* Parser::owning_index(Expr* base, Expr* idx, SrcLoc loc) {
 Expr* Parser::owning_observer(Expr* obj, StringView name, Vec<Expr*>& args, SrcLoc loc) {
     bool str = obj->ty->is_string();
     if (name == "size" || (str && name == "length"))
-        return str ? str_size(obj) : un(ExprKind::Cast, ulong_type, vec_size(obj));
+        return str ? cast(str_size(obj), size_result_type()) : un(ExprKind::Cast, size_result_type(), vec_size(obj));
     if (name == "empty") return bin(ExprKind::Eq, cmp_type(), owning_size(obj), int_lit(0, ulong_type));
     if (name == "front") return index(obj, int_lit(0, int_type), loc);
     if (name == "back" || name == "at") {
@@ -449,7 +449,7 @@ void Parser::bind_string_args(Vec<Expr*>& args, Func* selected, SrcLoc loc) {
     for (usize i = 0; i < args.size(); ++i) {
         Expr*& a = args[i];
         Type* p = selected ? selected->ty->params[selected->hidden + i] : nullptr;
-        if (p == ulong_type || p == char_type || (p && p->is_ptr() && (a->ty->is_class() || a->ty->nullp)))
+        if (p == size_result_type() || p == char_type || (p && p->is_ptr() && (a->ty->is_class() || a->ty->nullp)))
             a = convert_arg(a, p);
         else if (a->ty->is_class() && !is_str_view(a->ty)) {
             Type* pt = p ? Types::unqual(unref(p)) : nullptr;
