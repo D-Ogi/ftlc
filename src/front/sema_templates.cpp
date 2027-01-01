@@ -12036,8 +12036,11 @@ void Parser::parse_lazy_body(Func* f) {
     usize n_queue = lazy_queue_.size();
     int sv_body_soft = body_soft_;
     body_soft_ = soft_depth;
-    if (f->cls) method_body(f, params, f->cls);
-    else if (f->friend_of()) {
+    if (f->cls) {
+        Override linkage(user_extern_c_, f->lazy->c_scope);
+        method_body(f, params, f->cls);
+    } else if (f->friend_of()) {
+        Override linkage(user_extern_c_, f->lazy->c_scope);
         enter_class_scope(f->friend_of());
         friend_class_ = f->friend_of();
         function_body(f, params);

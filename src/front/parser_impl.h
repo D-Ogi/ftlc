@@ -397,6 +397,7 @@ struct LazyBody {
     usize pos;
     ThinVec<Var*> params;
     ThinVec<PlainPair<u32, TArg>> bindings;
+    bool c_scope = false;
     LazyBody(usize p, ListRef<Var*> ps) : pos(p), params(ps) {}
     LazyBody(usize p, ListRef<Var*> ps, ThinVec<PlainPair<u32, TArg>>&& b)
         : pos(p), params(ps), bindings(std::move(b)) {}

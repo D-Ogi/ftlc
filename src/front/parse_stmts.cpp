@@ -1913,6 +1913,9 @@ Var* Parser::outer_var(u32 sym, u32 ns, Type* ty, bool tls, bool is_const, SrcLo
         g = arena().make<Var>();
         g->name = sym;
         g->ns = ns;
+        // A block extern inherits the lexical linkage specification. The
+        // enclosing function can have a different linkage from an earlier declaration.
+        if (hide) g->extern_c = user_extern_c_ || extern_c_;
         g->in_std = in_user_std_ || (ns < nss_.size() && nss_[ns].in_std)
             || (cur_class_ && cur_class_->sd && cur_class_->sd->in_std) || (fn_ && fn_->in_std);
         g->ty = ty;

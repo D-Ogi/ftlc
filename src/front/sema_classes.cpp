@@ -4909,6 +4909,7 @@ Type* Parser::class_body(Type* st, u32 name) {
     leave();
 #else
             fr.f->lazy = arena().make<LazyBody>(fr.at, fr.params);
+            fr.f->lazy->c_scope = user_extern_c_;
             fr.f->set_friend_of(st);
             continue;
         }
@@ -5509,6 +5510,7 @@ void Parser::member_tail_rest(Func* f, Vec<Var*>& params, bool listed) {
                 f->lazy->bindings.insert(f->lazy->bindings.end(), fn_->lazy->bindings.begin(), fn_->lazy->bindings.end());
         }
         f->in_class = true;
+        f->lazy->c_scope = user_extern_c_;
         skip_method_body();
         accept(Tok::Semi);
         return;
