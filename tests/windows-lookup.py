@@ -62,6 +62,39 @@ int main(void) {
 }
 """
 
+nested = """
+using Callback = int (*)();
+int select_value() { return 1; }
+struct Base { static int select_value() { return 2; } };
+
+struct Outer {
+    static int select_value() { return 3; }
+    struct Inner {
+        static Callback choose(bool on) { return on ? select_value : nullptr; }
+        static Callback local(Callback select_value) { return select_value; }
+        static Callback global() { return ::select_value; }
+        inline static Callback saved = &select_value;
+    };
+};
+
+template<class T> struct Derived : T {
+    struct Inner { static auto choose() { return select_value; } };
+};
+template<class T> struct Imported : T {
+    using T::select_value;
+    struct Inner { static auto choose() { return select_value; } };
+};
+
+extern "C" int check_nested() {
+    using I = Outer::Inner;
+    if (I::choose(false) || I::choose(true)() != 3 || I::saved() != 3) return 1;
+    if (I::local(&Base::select_value)() != 2 || I::global()() != 1) return 2;
+    if (Derived<Base>::Inner::choose()() != 1) return 3;
+    if (Imported<Base>::Inner::choose()() != 2) return 4;
+    return 0;
+}
+"""
+
 with tempfile.TemporaryDirectory() as out:
     def run(*cmd):
         sp.run(cmd, check=True, cwd=out, timeout=60)
@@ -79,4 +112,14 @@ with tempfile.TemporaryDirectory() as out:
             p = sp.run([*common, "-fsyntax-only", src], capture_output=True, cwd=out, timeout=60)
             if p.returncode != 1 or b"error:" not in p.stderr or b"align" not in p.stderr:
                 raise RuntimeError(f"Expected an overload diagnostic for {expr}: {p.stderr!r}")
-print("External C++ namespace checks passed")
+
+    src.write_text(nested)
+    Path(out, "nested.cpp").write_text('extern "C" int check_nested(); int main() { return check_nested(); }')
+    for standard in ("c++17", "c++20"):
+        run("clang-cl", "/nologo", "-fuse-ld=lld", "/std:" + standard, "nested.cpp", src, "/Feref.exe")
+        run(Path(out, "ref.exe"))
+        for opt in ["-O0", "-O3"]:
+            run(compiler, "--cache=off", "-std=" + standard, opt, "-c", src, "-o", "provider.obj")
+            run("clang-cl", "/nologo", "-fuse-ld=lld", "nested.cpp", "provider.obj", "/Fecheck.exe")
+            run(Path(out, "check.exe"))
+print("External C++ namespace and nested class checks passed")

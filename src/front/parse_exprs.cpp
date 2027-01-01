@@ -4063,11 +4063,6 @@ Expr* Parser::primary_member_paths(const Token& id, const Entry* e, bool qualifi
             if (Expr* r = static_fn_ref(cands, tds, loc)) return r;
         if (Expr* sm = static_here(friend_class_)) return sm;
     }
-    auto via_local = [&](Type* c) {
-        for (Type* t = cur_class_ ? cur_class_ : friend_class_; t && t != c; t = enclosing_class(t))
-            if (!t->sd->outer && t->sd->local_in) return true;
-        return false;
-    };
     if ((cur_class_ || friend_class_ || init_class_) && !qualified && outer_name)
         for (Type* c = init_class_ ? init_class_ : enclosing_class(cur_class_ ? cur_class_ : friend_class_); c;
              c = enclosing_class(c)) {
@@ -4088,7 +4083,9 @@ Expr* Parser::primary_member_paths(const Token& id, const Entry* e, bool qualifi
                 collect_methods(c, id.sym, cands);
                 keep_static_non_friends(cands);
                 if (!cands.empty() || !tds.empty()) return call_static(c, cands, !tds.empty());
-            } else if (!e || (e->depth == 0 && via_local(c))) {
+            } else if (!e || (e->depth == 0 && !only_in_dependent_base(c, id.sym))) {
+                // A static member of an enclosing class hides a namespace name.
+                // Unqualified lookup skips dependent bases.
                 Vec<Func*> cands;
                 collect_methods(c, id.sym, cands);
                 if (Expr* r = static_fn_ref(cands, tds, loc)) return r;
