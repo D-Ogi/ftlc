@@ -33,6 +33,11 @@ with tempfile.TemporaryDirectory(prefix="ftlc opt ") as folder:
 
     for coff, compiler in [(False, args.native), (True, args.coff)]:
         flags = [compiler.resolve(strict=True), "--cache=off", "-j1"]
+        namespace = [*flags, "-std=c++20", "-nostdinc++", "-fsyntax-only",
+                     tests / "template-namespace.cpp"]
+        run(*namespace)
+        run(*namespace, "-DTEST_LEAK", reject=b"'Trait' does not name a type")
+        run(*namespace, "-DTEST_CALLER", reject=b"'Internal' does not name a type")
         run(*flags, "-std=c++20", "-fsyntax-only", tables)
         run(*flags, "-std=c++20", "-fsyntax-only", "-DTEST_DANGLING", tables,
             reject=b"outside its lifetime")

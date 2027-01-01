@@ -5318,7 +5318,7 @@ Type* Parser::nttp_int_type_of(TemplateDef* td, const TParamDef* tp) {
         push_floor_scope();
         cur_class_ = body_class_ = nullptr;
         pos_ = k;
-        cur_ns_ = td->ns;
+        template_namespace(td);
         usize qe;
         int q = qual_chain(0, &qe);
         k += qe;
@@ -5657,7 +5657,7 @@ Type* Parser::ctad_aggregate(TemplateDef* td, Vec<Expr*>& args_in, const CtadFix
         if (dependent) continue;
         Type* ft = nullptr;
         softly([&] {
-            SavedState st = enter_template(td->ns);
+            SavedState st = enter_template(*td);
             pos_ = fs;
             ft = type_name();
             bool ok = pos_ == fe;
@@ -5705,7 +5705,7 @@ Type* Parser::ctad_aggregate(TemplateDef* td, Vec<Expr*>& args_in, const CtadFix
         for (usize b = fields[i].bs; n >= 1 && n <= 4096 && b < fields[i].be; b = skip_group(toks_, b)) {
             i64 m = -1;
             softly([&] {
-                SavedState st = enter_template(td->ns);
+                SavedState st = enter_template(*td);
                 pos_ = b + 1;
                 Expr* e = assignment();
                 bool ok = toks_[pos_].kind == Tok::RBrack && constant_int(e, &m);
@@ -5797,7 +5797,7 @@ Type* Parser::ctad_aggregate(TemplateDef* td, Vec<Expr*>& args_in, const CtadFix
 }
 
 Type* Parser::guide_type(TemplateDef* g, const Vec<TArg>& bound, bool params) {
-    SavedState st = enter_template(g->ns);
+    SavedState st = enter_template(*g);
     if (g->owner) enter_class_scope(g->owner), push_scope();
     bind_params(g->params, bound);
     Vec<Var*> dp;
@@ -6167,7 +6167,7 @@ Type* Parser::nttp_param_type(TemplateDef* td, const Vec<TArg>& given, usize i, 
     SavedState st = save();
     split_pos_ = SIZE_MAX;
     push_floor_scope();
-    cur_ns_ = td->ns;
+    template_namespace(td);
 #if FTLC_CUDA
     enter_params_class(td, given);
 #else
@@ -6382,7 +6382,7 @@ Vec<TArg> Parser::template_args(TemplateDef* td, Vec<TArg> given, usize upto) {
         split_pos_ = SIZE_MAX;
         push_scope();
         if (!td->lambda_sig) floor_ = depth();
-        cur_ns_ = td->ns;
+        template_namespace(td);
 #if FTLC_CUDA
         enter_params_class(td, given);
 #else
@@ -7004,7 +7004,7 @@ Type* Parser::expand_alias(TemplateDef* td, Vec<TArg> args) {
     split_pos_ = SIZE_MAX;
     no_gt_ = false;
     push_floor_scope();
-    cur_ns_ = td->ns;
+    template_namespace(td);
     Entry outer{};
     usize self_at = td->alias_self == 1 ? names_itself(td) : 0;
     if (td->owner && td->owner->is_struct()) {
@@ -7170,7 +7170,7 @@ bool Parser::alias_tree(TemplateDef* td) {
     split_pos_ = SIZE_MAX;
     no_gt_ = false;
     push_floor_scope();
-    cur_ns_ = td->ns;
+    template_namespace(td);
     cur_class_ = body_class_ = nullptr;
     if (td->owner && td->owner->is_struct()) enter_class_scope(td->owner), cur_class_ = td->owner;
     bind_placeholders(td);
@@ -7710,7 +7710,7 @@ void Parser::instance_body(TemplateDef* td, TemplateDef* ps, Type* st, const Vec
 void Parser::instance_body(TemplateDef* td, TemplateDef* ps, Type* st) {
 #endif
     StructDef* sd = st->sd;
-    SavedState s = enter_template(td->ns);
+    SavedState s = enter_template(*td);
     cur_class_ = nullptr;
     this_var_ = nullptr;
     bool inner = td->owner && td->is_class;
@@ -7887,7 +7887,7 @@ bool Parser::same_args_tokens_at(usize i, const TemplateDef* a, usize j, const T
 #if FTLC_CUDA
 bool Parser::same_default(usize i, TemplateDef* a, TemplateDef* b) {
     auto in_scope = [&](TemplateDef* t, auto&& f) {
-        SavedState st = enter_template(t->ns);
+        SavedState st = enter_template(*t);
         if (t->owner && t->owner->is_struct()) enter_class_scope(t->owner), cur_class_ = t->owner;
         auto r = f();
         pop_scope();
@@ -8000,7 +8000,7 @@ void Parser::define_nested_class(Type* inst, TemplateDef* def) {
     if (!en && (!nt || !nt->is_struct() || !nt->sd || nt->sd->complete)) return;
     if (inst->sd->bindings.size() != def->params.size()) return;
     if (!en) nt->sd->lazy = false;
-    SavedState s = enter_template(def->ns);
+    SavedState s = enter_template(*def);
     cur_class_ = nullptr;
     this_var_ = nullptr;
     enter_class_scope(owner);
@@ -8132,7 +8132,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     u32 inst_depth = (fn_ ? fn_->inst_depth : 0) + 1;
     if (inst_depth > max_inst_depth) inst_depth_exceeded("function", interner().name(td->name));
     if (signature_may_fail(td, &args)) {
-        SavedState s = enter_template(td->ns);
+        SavedState s = enter_template(*td);
         cur_class_ = nullptr;
         this_var_ = nullptr;
         if (!friend_tmpls_.contains(td)) body_class_ = nullptr;
@@ -8188,7 +8188,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
             return nullptr;
         }
     }
-    SavedState s = enter_template(td->ns);
+    SavedState s = enter_template(*td);
     this_var_ = nullptr;
     ThinVec<PlainPair<u32, TArg>> b;
     if (td->owner && !td->def && (td->fwd_decl || own_member_defs_of(td))) attach_member_template_def(td);
@@ -8389,6 +8389,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     f->set_pack_syms(packs_of(ty));
     f->name = inst_name;
     f->ns = td->ns;
+    f->in_std = td->in_std;
     f->ty = ty;
     f->loc = loc;
     f->hidden = ty->base->is_aggregate() ? 1 : 0;
@@ -8616,7 +8617,7 @@ void Parser::build_pattern(TemplateDef* td) {
     split_pos_ = SIZE_MAX;
     push_floor_scope();
     fn_ = nullptr;
-    cur_ns_ = td->ns;
+    template_namespace(td);
     if (!friend_tmpls_.contains(td)) cur_class_ = td->owner, body_class_ = nullptr;
     if (td->owner) enter_class_scope(td->owner), push_scope();
     bool outer = td->lambda_sig && pattern_lambda_ && pattern_lambda_->tmpl == td;
@@ -9590,6 +9591,8 @@ bool Parser::eval_concept(ConceptDef* cd, Vec<TArg> args) {
         cur_class_ = nullptr;
         this_var_ = nullptr;
         Override in_c(in_concept_, true);
+        Override std_scope(in_user_std_, td->in_std);
+        Override replay(replay_template_scope_, !td->lambda_sig);
         cur_ns_ = td->ns;
         Vec<TArg> dflt;
         if (args.size() < td->params.size()) dflt = template_args(td, args);
@@ -9638,7 +9641,7 @@ bool Parser::concept_id_at(usize k) {
             bool in_std = false;
             if (auto it = concept_defs_.find(peek(k).sym); it != concept_defs_.end())
                 for (const ConceptDef* c = it->second; c && !in_std; c = c->other)
-                    in_std = c->td->runtime || (ns_effective(c->ns) && nss_[ns_effective(c->ns)].sym == S_std);
+                    in_std = c->td->in_std || c->td->runtime || (ns_effective(c->ns) && nss_[ns_effective(c->ns)].sym == S_std);
             if (!in_std) return false;
         }
     }
@@ -10082,7 +10085,7 @@ i32 Parser::norm_constraint(usize from, usize to, const Vec<u32>& names, const V
             }
             Vec<u32> cnames;
             for (const TParamDef& p : ctd->params) cnames.push_back(p.sym);
-            SavedState st = enter_template(c->ns);
+            SavedState st = enter_template(*ctd);
             i32 r = norm_constraint(c->expr_pos, c->expr_end, cnames, &args, nf, depth + 1);
             pop_scope();
             restore(st);
@@ -10199,7 +10202,7 @@ ConceptDef* Parser::constraint_concept_at(usize start, usize k) {
 const Parser::NormForm& Parser::norm_form(TemplateDef* td) {
     if (auto it = norm_forms_.find(td); it != norm_forms_.end()) return it->second;
     NormForm nf;
-    SavedState st = enter_template(td->ns);
+    SavedState st = enter_template(*td);
     Vec<u32> names;
     for (const TParamDef& p : td->params) names.push_back(p.sym);
     i32 r = -1;
@@ -10226,7 +10229,7 @@ const Parser::NormForm& Parser::norm_form(TemplateDef* td) {
             Vec<u32> cnames;
             for (const TParamDef& cp : ctd->params) cnames.push_back(cp.sym);
 #if FTLC_CUDA
-            SavedState at = enter_template(c->ns);
+            SavedState at = enter_template(*ctd);
             i32 x = norm_constraint(c->expr_pos, c->expr_end, cnames, &args, nf, 1);
             pop_scope();
             restore(at);
@@ -10515,6 +10518,8 @@ bool Parser::check_constraints_uncached(TemplateDef* td, const Vec<TArg>& args, 
         Type* sv_cls = cur_class_;
         Var* sv_this = this_var_;
         auto sv_ns = cur_ns_;
+        Override std_scope(in_user_std_, td->in_std);
+        Override replay(replay_template_scope_, !td->lambda_sig);
         cur_ns_ = td->ns;
         if (td->owner) enter_class_scope(td->owner);
         cur_class_ = td->owner;
@@ -11029,7 +11034,7 @@ bool Parser::written_for_instance(const TemplateDef* m, const TemplateDef* outer
     usize q = decl_qual_at(m->pos, ct->name);
     if (!q) return true;
     bool same = true;
-    SavedState s = enter_template(m->ns);
+    SavedState s = enter_template(*m);
     if (owner)
         bind_params(m->outer->params, owner->sd->bindings);
     auto& cb = inst->sd->bindings;
@@ -11143,7 +11148,7 @@ void Parser::attach_member_template_def(TemplateDef* td) {
 int Parser::def_params_match(TemplateDef* td, const TemplateDef* m, Type* inst, u32 name) {
     usize lp = decl_lparen(m->pos, name);
     if (!lp || !td->pattern || td->pattern->kind != TypeKind::Func) return -1;
-    SavedState s = enter_template(m->ns);
+    SavedState s = enter_template(*m);
     if (m->outer) bind_params(m->outer->params, inst->sd->bindings);
     push_scope();
     enter_class_scope(inst);
@@ -11919,7 +11924,7 @@ void Parser::attach_late_template_definition(Func* f, bool same_params) {
         String key = targ_key(args);
         if (any_of(td->member_specs, [&](const auto& sp) { return sp.first == key; })) return;
     }
-    SavedState s = enter_template(td->def->ns);
+    SavedState s = enter_template(*td->def);
     ThinVec<PlainPair<u32, TArg>> b;
     pair_params(td->def->params, f->lazy->bindings, b);
     if (td->owner && td->def->outer) pair_params(td->def->outer->params, instance_bindings(td->owner), b);
@@ -12021,6 +12026,8 @@ void Parser::parse_lazy_body(Func* f) {
     live_floor_ = exc_boundary_ = live_.size();
     push_floor_scope();
     cur_ns_ = f->ns;
+    in_user_std_ = f->in_std;
+    replay_template_scope_ = false;
     body_class_ = nullptr;
     bind_template_params(f->lazy->bindings);
     if (toks_[f->lazy->pos].kind == Tok::LazyBody) f->lazy->pos = u32(materialize_lazy(f->lazy->pos));

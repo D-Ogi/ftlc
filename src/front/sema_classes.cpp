@@ -172,7 +172,7 @@ void Parser::define_pending_var_templates() {
             pair_params(ooc->outer->params, td->owner->sd->bindings, b);
         SavedState st = save();
         push_floor_scope();
-        cur_ns_ = td->ns;
+        template_namespace(td);
         enter_class_scope(td->owner);
         cur_class_ = td->owner;
         bind_template_params(b);
@@ -247,7 +247,7 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
         if (!g) {
             SavedState st = save();
             push_floor_scope();
-            cur_ns_ = td->ns;
+            template_namespace(td);
             enter_class_scope(td->owner);
             cur_class_ = td->owner;
             ThinVec<PlainPair<u32, TArg>> b;
@@ -308,7 +308,7 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
     };
     push_floor_scope();
     no_gt_ = false;
-    cur_ns_ = td->ns;
+    template_namespace(td);
     cur_class_ = body_class_ = nullptr, this_var_ = nullptr;
     if (primary->owner && primary->owner->is_struct()) {
         enter_class_scope(primary->owner);
@@ -5166,7 +5166,7 @@ void Parser::declare_lazy_decls(Type* st, const Vec<usize>& todo) {
     LazyMembers* lz = st->sd->lazy_members;
     lz->undeclared -= todo.size();
     TemplateDef* td = st->sd->tmpl;
-    SavedState s = enter_template(td->ns);
+    SavedState s = enter_template(*td);
     cur_class_ = nullptr;
     this_var_ = nullptr;
     enter_class_scope(st);

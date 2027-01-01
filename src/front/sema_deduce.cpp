@@ -693,7 +693,7 @@ Type* Parser::value_type_pattern(TemplateDef* td, usize pos) {
     SavedState s = save();
     push_floor_scope();
     fn_ = nullptr;
-    cur_ns_ = td->ns;
+    template_namespace(td);
     cur_class_ = td->owner, body_class_ = nullptr;
     if (td->owner) enter_class_scope(td->owner), push_scope();
     bind_placeholders(td);
@@ -754,7 +754,7 @@ Type* Parser::ctad_inherited(TemplateDef* td, Vec<Expr*>& args, bool copy_init, 
         if (!base) continue;
         Type* pat = nullptr;
         softly([&] {
-            SavedState st = enter_template(td->ns);
+            SavedState st = enter_template(*td);
             if (td->owner) enter_class_scope(td->owner), push_scope();
             ThinVec<PlainPair<u32, TArg>> b;
             for (usize j = 0; j < td->params.size(); ++j) {

@@ -592,6 +592,9 @@ struct ParseState {
     bool decl_ptr_lazy_ = false;
     bool in_type_arg_ = false;
     bool ref_return_ctx_ = false;
+    bool in_user_std_ = false;
+    // A caller in std does not put a global template definition in std.
+    bool replay_template_scope_ = false;
 #if FTLC_CUDA
     bool template_text_ = false;
 #endif
@@ -2072,7 +2075,6 @@ class Parser : TokenCursor, ParseState, SoftState {
     UnorderedMap<Func*, VirtualArms> virtual_arms_;
     Vec<Func*> dispatch_order_;
     UnorderedMap<Func*, u32> dispatch_version_;
-    bool in_user_std_ = false;
     bool force_global_ = false;
     bool qualified_call_ = false;
     u8 conv_ref_ = 0;
@@ -4510,6 +4512,17 @@ class Parser : TokenCursor, ParseState, SoftState {
     void note_user_pos();
     SavedState save();
     SavedState enter_template(u32 ns);
+    // The top-level std namespace shares a numeric ID with global scope.
+    void template_namespace(const TemplateDef* td) {
+        cur_ns_ = td->ns;
+        in_user_std_ = td->in_std;
+        replay_template_scope_ = !td->lambda_sig;
+    }
+    SavedState enter_template(const TemplateDef& td) {
+        SavedState old = enter_template(td.ns);
+        template_namespace(&td);
+        return old;
+    }
     void restore(const SavedState& st);
     void leave_closure_body(const SavedState& st, Vec<LambdaCtx*>& outer) {
         pop_scope();
@@ -4734,7 +4747,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         if (in_runtime() || in_user_std_ || (cur_ns_ < nss_.size() && nss_[cur_ns_].in_std)) return true;
         if ((cur_class_ && cur_class_->sd && cur_class_->sd->in_std)
             || (body_class_ && body_class_->sd && body_class_->sd->in_std)
-            || (fn_ && fn_->in_std))
+            || (!replay_template_scope_ && fn_ && fn_->in_std))
             return true;
         if (using_std_ || !block_using_std_.empty()) return true;
         for (u32 a = cur_ns_;; a = nss_[a].parent) {
