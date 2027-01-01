@@ -1069,6 +1069,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     u32 coff_local_classes_ = 0;
 #endif
     Func* dyn_typeid_ = nullptr;
+    Var* dyn_typeid_tab_ = nullptr;
     String mangle(Type* t);
     String mangle_plain(Type* t);
 #if FTLC_CUDA

@@ -14,3 +14,4 @@ x64 function memo cost limit for large relocation tables: independent change to 
 Live enumeration of sized containers: independent change to FTLC 0.5.11 (MIT with runtime exception). Report by tejasPhaveri, https://github.com/rysana-os/ftlc/issues/2426
 Owning coroutine results: local adaptation for FTLC 0.5.11 (MIT with runtime exception). Report by tejasPhaveri, https://github.com/rysana-os/ftlc/issues/2427
 Floating-point complex addition, subtraction and scaling: independent change to FTLC 0.5.11 (MIT with runtime exception). Report by tejasPhaveri, https://github.com/rysana-os/ftlc/issues/2438
+FTLC 0.6.2 upstream release af021ce8d042e0b0b31d5b407c3276de04aacd6b: MIT with runtime exception; Apache-2.0 WITH LLVM-exception components, see LICENSE.

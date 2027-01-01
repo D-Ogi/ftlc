@@ -658,40 +658,38 @@ struct ConstEval {
             if (!c->clist().empty()) end_scope(c, true);
         }
     }
-    template <class Match>
-    static bool extended(const Expr* x, const Match& match) {
+    static void extended(const Expr* x, SmallVec<const Var*, 8>& temps) {
         while (x) switch (x->kind) {
-            case ExprKind::Var: return match(x->var);
+            case ExprKind::Var:
+                if (x->var && x->var->is_temp) temps.push_back(x->var);
+                return;
             case ExprKind::Cast: case ExprKind::AddrOf: case ExprKind::Deref: case ExprKind::Member: case ExprKind::Desig: x = x->a; break;
-            case ExprKind::Comma: case ExprKind::Assign:
-                if (extended(x->a, match)) return true;
+            case ExprKind::Comma: case ExprKind::Assign: case ExprKind::Cond:
+                extended(x->kind == ExprKind::Cond ? x->c : x->a, temps);
                 x = x->b;
                 break;
-            case ExprKind::Cond: return extended(x->b, match) || extended(x->c, match);
-            case ExprKind::InitList: return any_of(x->args(), [&](const Expr* a) { return extended(a, match); });
-            default: return false;
+            case ExprKind::InitList:
+                for (const Expr* a : x->args()) extended(a, temps);
+                return;
+            default: return;
         }
-        return false;
     }
     bool frame_temps(usize mark, const Stmt* s) const {
         return env.size() > mark + (env.size() > mark && env[mark].v == s->var && s->var);
     }
     [[gnu::noinline]] void end_temps(usize mark, const Stmt* s) {
-        // Share the walk for large initializers. Small expressions can stop at the first match.
-        UnorderedSet<const Var*> kept;
-        const bool index = s->expr && env.size() > mark + 8;
-        if (index) {
-            extended(s->expr, [&](const Var* v) {
-                if (v && v->is_temp) kept.insert(v);
-                return false;
-            });
-        }
+        SmallVec<const Var*, 8> kept;
+        bool walked = false;
         for (usize k = mark; k < env.size(); ++k) {
             Slot& sl = env[k];
             if (!sl.v || !sl.v->is_temp || sl.b == reg || sl.b >= mem.size() || sl.v == s->var) continue;
             Blk& B = mem[sl.b];
             if (B.opaque || B.lasting) continue;
-            if (index ? kept.contains(sl.v) : extended(s->expr, [&](const Var* v) { return v == sl.v; })) continue;
+            if (!walked) {
+                walked = true, extended(s->expr, kept);
+                std::sort(kept.begin(), kept.end());
+            }
+            if (std::binary_search(kept.begin(), kept.end(), sl.v)) continue;
             B.opaque = B.dead = true;
             B.ended = 3;
         }
@@ -1950,7 +1948,8 @@ struct ConstEval {
             {"__ftl_alloc_exc", NatMalloc}, {"__ftl_alloc_raw", NatMalloc}, {"__ftl_malloc_slow", NatMalloc},
             {"operator new", NatNew}, {"operator new[]", NatNew}, {"calloc", NatCalloc}, {"free", NatFree},
             {"__ftl_free_later", NatFree}, {"operator delete", NatFree}, {"operator delete[]", NatFree}, {"fegetround", NatFenv},
-            {"fegetexcept", NatFenv}, {"feraiseexcept", NatFenv}, {"__ftl_divlu", NatDivlu}, {"__ftl_str_usable", NatUsable},
+            {"fegetexcept", NatFenv}, {"feraiseexcept", NatFenv}, {"__ftl_sf_directed", NatFenv}, {"__ftl_divlu", NatDivlu},
+            {"__ftl_str_usable", NatUsable},
             {"malloc_usable_size", NatUsable}, {"realloc", NatRealloc}, {"memcpy", NatCopy}, {"memmove", NatCopy},
             {"memset", NatMemset}, {"strlen", NatStrlen}, {"wcslen", NatWcslen}, {"wmemchr", NatWmemchr}, {"wmemcmp", NatWmemcmp},
             {"memchr", NatMemchr}, {"__ftl_memchr_long", NatMemchr},

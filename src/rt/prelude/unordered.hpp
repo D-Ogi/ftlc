@@ -1,7 +1,11 @@
 // MIT License, see LICENSE
 // Copyright (c) 2026 Rysana, Inc.
 
+//@cuda
+//@section unordered_map unordered_set functional thread optional string_view string filesystem experimental/propagate_const bitset typeindex vector memory variant system_error coroutine chrono fstream iostream iterator random sstream
+//@else
 //@section unordered_map unordered_set functional thread optional string_view string filesystem experimental/propagate_const bitset typeindex vector memory variant system_error coroutine
+//@end-cuda
 #if defined(_WIN64)
 inline unsigned long __ftl_msvc_fnv1a(const unsigned char* p, unsigned long n) noexcept {
   unsigned long h = 14695981039346656037ULL;
