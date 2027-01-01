@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory(prefix="ftlc opt ") as folder:
         run(*flags, "-std=c++20", "-fsyntax-only", "-DTEST_DANGLING", tables,
             reject=b"outside its lifetime")
         for opt in ("-O0", "-Os", "-O2", "-O3"):
-            for name in ("find-last", "enumerate-live"):
+            for name in ("find-last", "enumerate-live", "coroutine-storage"):
                 case = [*flags, opt, "-std=c++23", tests / (name + ".cpp")]
                 if coff:
                     run(*case, "-c", "-o", name + ".obj")
