@@ -307,7 +307,7 @@ int scanf(const char* f, ...) {
 }
 #endif
 long long llabs(long long x) { return x < 0 ? -x : x; }
-#if defined(__x86_64__)
+#if defined(__x86_64__) && !defined(_WIN64)
 #define __FTL_LDD
 #define __FTL_LDF(f) __ftl_x87_##f##l
 struct __ftl_ld __ftl_x87_copysignl(struct __ftl_ld x, struct __ftl_ld y);

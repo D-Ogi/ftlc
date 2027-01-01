@@ -22,12 +22,12 @@ with tempfile.TemporaryDirectory(prefix="ftlc opt ") as folder:
     cpp.write_bytes(narrow.read_bytes())
     binary = root / "test.exe"
 
-    def run(*cmd, reject=None):
+    def run(*cmd, reject=None, reject_code=1):
         proc = subprocess.run(cmd, cwd=root, env=env, capture_output=True, timeout=60)
         if reject is None:
             ok = proc.returncode == 0
         else:
-            ok = proc.returncode == 1 and reject in proc.stderr
+            ok = proc.returncode == reject_code and reject in proc.stderr
         if not ok:
             raise RuntimeError(f"{cmd}: {proc.returncode} {proc.stdout!r} {proc.stderr!r}")
 
@@ -35,6 +35,9 @@ with tempfile.TemporaryDirectory(prefix="ftlc opt ") as folder:
         flags = [compiler.resolve(strict=True), "--cache=off", "-j1"]
         if coff:
             size = [*flags, "-std=c++17", "-fsyntax-only", tests / "windows-size.cpp"]
+            math = [*flags, "-std=c++17", "-c", tests / "long-double-math.cpp", "-o", "math.obj"]
+            run(*math, "-fx87-long-double", reject=b"incompatible with the Win64 ABI", reject_code=2)
+            run(*math, "-fx87-long-double", "-fno-x87-long-double")
             run(*size, "-DEXPECT_ALIGN=16")
             run(*size, "-fnew-alignment=32", "-DEXPECT_ALIGN=32")
         namespace = [*flags, "-std=c++20", "-nostdinc++", "-fsyntax-only",
@@ -56,6 +59,7 @@ with tempfile.TemporaryDirectory(prefix="ftlc opt ") as folder:
             for src, standard in ((tables, "-std=c++20"), (narrow, "-std=c11"),
                                   (cpp, "-std=c++20"), (strings, "-std=c++20"),
                                   (tests / "enumerate-wide.cpp", "-std=c++23"),
+                                  (tests / "long-double-math.cpp", "-std=c++17"),
                                   (tests / "complex-components.cpp", "-std=c++20")):
                 if coff and src == strings:
                     # The exception and storage checks use the whole-program runtime.

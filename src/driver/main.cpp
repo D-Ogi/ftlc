@@ -649,7 +649,11 @@ String target_topic() {
         "\toption turns on F, BW, DQ and VL)\n"
         "-mprefer-vector-width=<n>\n"
         "\tthe widest vectors the optimizer uses\n"
+#if defined(FTL_ABI_WIN64)
+        "-fno-x87-long-double\tuse the required Win64 double format\n",
+#else
         "-fx87-long-double\tlong double is the x87 80-bit type\n",
+#endif
         "-march=<cpu>\tthe code is for ARMv8.0 and uses LSE atomics where the CPU\n"
         "\thas them; armv8.1-a or newer, or +lse: LSE only\n",
         String("-mexec-model=reactor\tbuild a module without main: the host calls\n"
@@ -1653,6 +1657,8 @@ Options parse_args(int argc, char** argv) {
 #endif
     if (stack_size) option_error("'--stack': expected --stack,<bytes>");
     if (o.inputs.empty()) usage("no input files", nullptr, true);
+    if (win64_objects && o.x87_long_double == Options::Tri::On)
+        option_error("-fx87-long-double is incompatible with the Win64 ABI");
     if (win64_objects && !o.compile_only && !o.preprocess && !o.syntax_only && !o.assembly && !o.emit_ir)
         option_error("this Win64 build emits objects only: use --coff or -c and an external linker");
 #if FTLC_CUDA

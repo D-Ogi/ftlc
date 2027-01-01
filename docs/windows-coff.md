@@ -22,6 +22,8 @@ python build-windows.py ..\stage1\ftlc.exe ..\stage2
 - `ftlc-win64.exe` uses `FTL_ABI_WIN64=1` for the library image and the compiler.
   Use `--coff` or `-c` to emit AMD64 COFF objects. It identifies itself as
   Win64 COFF and reports `x86_64-pc-windows-msvc` for `-dumpmachine`.
+  The Win64 ABI uses the 8-byte double format for `long double`.
+  The compiler rejects `-fx87-long-double` for this ABI.
   Link these objects externally. The object build rejects whole-program linking.
 
 ## Link a C DLL
