@@ -2133,7 +2133,13 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
         if (lt->is_ptr() && rt->is_integer()) return at_operator(ptr_offset(op, l, r), op, loc);
         if (op == ExprKind::Add && lt->is_integer() && rt->is_ptr()) return at_operator(ptr_offset(op, r, l), op, loc);
         if (op == ExprKind::Sub && lt->is_ptr() && rt->is_ptr()) {
-            if (distinct_pointees(lt, rt)) return soft_bad_operands(op, l, r, loc, long_type);
+            // Match __PTRDIFF_TYPE__ even when the element size is one.
+#if defined(FTL_ABI_WIN64)
+            Type* diff_type = llong_type;
+#else
+            Type* diff_type = long_type;
+#endif
+            if (distinct_pointees(lt, rt)) return soft_bad_operands(op, l, r, loc, diff_type);
             if (Type *pa = Types::unqual(lt->base), *pb = Types::unqual(rt->base);
                 pa != pb && !lt->nullp && !rt->nullp && pa->kind != TypeKind::Func && pb->kind != TypeKind::Func
                 && (cxx() ? (pa->kind == TypeKind::Void) != (pb->kind == TypeKind::Void)
@@ -2142,7 +2148,7 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
                 u32 sa = pa->kind == TypeKind::Void || has_vla(pa) ? 1 : pa->size;
                 u32 sb = pb->kind == TypeKind::Void || has_vla(pb) ? 1 : pb->size;
                 if (sa != sb || has_vla(pa) || has_vla(pb) || !sa) {
-                    if (sfinae_fails()) return int_lit(0, long_type, loc);
+                    if (sfinae_fails()) return int_lit(0, diff_type, loc);
                     fatal(loc, "invalid operands '{}' and '{}' to binary '-': pointers to different types",
                           Types::display(lt), Types::display(rt));
                 }
@@ -2151,13 +2157,13 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
                             "subtraction of pointers to different types '{}' and '{}'", Types::display(lt),
                             Types::display(rt));
             }
-            Expr* diff = unchecked(bin(ExprKind::Sub, long_type, cast(l, long_type), cast(r, long_type)));
+            Expr* diff = unchecked(bin(ExprKind::Sub, diff_type, cast(l, diff_type), cast(r, diff_type)));
             if (has_vla(lt->base))
-                return bin(ExprKind::Div, long_type, diff, cast(size_expr(lt->base), long_type));
+                return bin(ExprKind::Div, diff_type, diff, cast(size_expr(lt->base), diff_type));
             check_ptr_arith(lt, l->loc);
             u32 sz = lt->base->size ? lt->base->size : 1;
             if (sz == 1) return diff;
-            Expr* q = bin(ExprKind::Div, long_type, diff, int_lit(sz, long_type));
+            Expr* q = bin(ExprKind::Div, diff_type, diff, int_lit(sz, diff_type));
             q->lv_comma = true;
             return q;
         }
