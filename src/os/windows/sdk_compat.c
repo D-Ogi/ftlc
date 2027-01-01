@@ -24,12 +24,32 @@ void *_InterlockedCompareExchangePointer(void *volatile *p, void *value, void *e
     return expected;
 }
 
+long _InterlockedAnd(volatile long *p, long mask) {
+    return __atomic_fetch_and(p, mask, __ATOMIC_SEQ_CST);
+}
+
+long long _InterlockedAnd64(volatile long long *p, long long mask) {
+    return __atomic_fetch_and(p, mask, __ATOMIC_SEQ_CST);
+}
+
 long _InterlockedOr(volatile long *p, long mask) {
     return __atomic_fetch_or(p, mask, __ATOMIC_SEQ_CST);
 }
 
+long long _InterlockedOr64(volatile long long *p, long long mask) {
+    return __atomic_fetch_or(p, mask, __ATOMIC_SEQ_CST);
+}
+
+long _InterlockedExchangeAdd(volatile long *p, long value) {
+    return __atomic_fetch_add(p, value, __ATOMIC_SEQ_CST);
+}
+
 long _InterlockedIncrement(volatile long *p) {
     return __atomic_add_fetch(p, 1, __ATOMIC_SEQ_CST);
+}
+
+long _InterlockedDecrement(volatile long *p) {
+    return __atomic_sub_fetch(p, 1, __ATOMIC_SEQ_CST);
 }
 
 unsigned long long __readgsqword(unsigned long offset) {
