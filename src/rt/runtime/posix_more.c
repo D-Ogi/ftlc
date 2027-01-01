@@ -443,12 +443,14 @@ static char* __ftl_re_fold_range(char* q, int lo, int hi) {
   }
   return q;
 }
-static char* __ftl_re_posix(const char* p, int cf, int* err) {
+static char* __ftl_re_posix(const char* p, int cf, int* err, int cpp) {
   char* o = (char*)malloc(strlen(p) * 8 + 32);
   char* q = o;
   int ere = cf & 1, nl = cf & 4, start = 1, lead = 1, quant = 0, depth = 0, r;
   for (; *p; p++) {
     int c = (unsigned char)*p, st = 0, ld = 0, was = quant;
+    if (cpp && was && strchr("*+?{", c)) { *err = 13; free(o); return 0; }
+    if (cpp && c == '{' && p[1] == ',') { *err = 10; free(o); return 0; }
     quant = 0;
     if (c == '[') {
       *q++ = '[';
@@ -497,7 +499,7 @@ static char* __ftl_re_posix(const char* p, int cf, int* err) {
       *q++ = ']';
     } else if (c == '\\') {
       int k = (unsigned char)*++p;
-      if (!k) { *err = 5; free(o); return 0; }
+      if (!k || (cpp && !strchr("^$\\.*+?()[]{}|", k))) { *err = 5; free(o); return 0; }
       if (!ere && k == '{') {
         if (start || was) { *err = 13; free(o); return 0; }
         p++;
@@ -553,9 +555,19 @@ static char* __ftl_re_posix(const char* p, int cf, int* err) {
   *q = 0;
   return o;
 }
+// Parse the C++ narrow extended grammar with the POSIX ERE translator.
+// Return the same one-based error codes as __ftl_rx_compile.
+int __ftl_rx_compile_extended(const char* pat, int flags, void** out, int* ngroups) {
+  int err = 0;
+  char* t = __ftl_re_posix(pat, 1 | ((flags & 1) ? 2 : 0), &err, 1);
+  if (!t) return err >= 3 && err <= 13 ? err - 2 : 10;
+  int e = __ftl_rx_compile(t, (long)strlen(t), flags | 4, out, ngroups);
+  free(t);
+  return e;
+}
 int regcomp(regex_t* re, const char* pat, int cf) {
   int err = 0, ng = 0;
-  char* t = __ftl_re_posix(pat, cf, &err);
+  char* t = __ftl_re_posix(pat, cf, &err, 0);
   if (!t) return err;
   void* prog = 0;
   int e = __ftl_rx_compile(t, (long)strlen(t), ((cf & 2) ? 1 : 0) | ((cf & 4) ? 2 : 0) | 4, &prog, &ng);

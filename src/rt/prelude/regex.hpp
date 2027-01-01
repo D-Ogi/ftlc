@@ -4,6 +4,8 @@
 //@section regex
 int __ftl_rx_compile(const char* pat, long len, int flags, void** out, int* ngroups);
 int __ftl_rx_exec(void* prog, const char* base, const char* start, const char* end, int mode, long* caps);
+int __ftl_rx_compile_extended(const char* pat, int flags, void** out, int* ngroups);
+int __ftl_rx_exec_posix(void* prog, const char* base, const char* start, const char* end, int mode, long* caps);
 void __ftl_rx_free(void* prog);
 void __ftl_rx_ref(void* prog);
 template <class It> struct __ftl_rx_it {
@@ -129,9 +131,16 @@ template <class C, class Tr = regex_traits<C>> class basic_regex {
                             grep = regex_constants::grep, egrep = regex_constants::egrep,
                             multiline = regex_constants::multiline;
   void __compile() {
-    if (__flags & (basic | extended | awk | grep | egrep)) throw regex_error(11, "FTLC does not support the std::regex POSIX grammars (basic, extended, awk, grep, egrep)");
+    if (__flags & (basic | awk | grep | egrep)) throw regex_error(11, "FTLC does not support basic, awk, grep or egrep");
     void* p = nullptr;
-    int e = __ftl_rx_compile(__pat.c_str(), (long)__pat.size(), ((__flags & 1) ? 1 : 0) | ((__flags & multiline) ? 2 : 0) | ((__flags & nosubs) ? 8 : 0), &p, &__groups);
+    int flags = ((__flags & icase) ? 1 : 0) | ((__flags & nosubs) ? 8 : 0);
+    int e;
+    if (__flags & extended) {
+      if ((__flags & ECMAScript) || __pat.find('\0') != string::npos) throw regex_error(regex_constants::error_escape);
+      e = __ftl_rx_compile_extended(__pat.c_str(), flags, &p, &__groups);
+    } else {
+      e = __ftl_rx_compile(__pat.c_str(), (long)__pat.size(), flags | ((__flags & multiline) ? 2 : 0), &p, &__groups);
+    }
     if (e) throw regex_error(e - 1, regex_error::__ftl_rx_parse_msg(e - 1));
     __ftl_rx_free(__prog);
     __prog = p;
@@ -370,7 +379,16 @@ template <class C> const char* __ftl_rx_ptr(__ftl_string_iter<C> i) { return i.p
 template <class It> inline bool __ftl_rx_run(const regex& re, It base, It b, It e, int mode, match_results<It>* m = nullptr) {
   long caps[40];
   long* cp = re.__groups <= 20 ? caps : (long*)__ftl_alloc(re.__groups * 16);
-  int r = re.__prog ? __ftl_rx_exec(re.__prog, __ftl_rx_ptr(base), __ftl_rx_ptr(b), __ftl_rx_ptr(e), mode, cp) : 0;
+  int r = 0;
+  if (re.__prog) {
+    if (re.__flags & regex_constants::extended) {
+      // POSIX longest match. Only resolve capture ties for match_results.
+      if (m && re.mark_count()) mode |= 1024;
+      if (!m) mode |= 512;
+      r = __ftl_rx_exec_posix(re.__prog, __ftl_rx_ptr(base), __ftl_rx_ptr(b), __ftl_rx_ptr(e), mode | 256, cp);
+    } else
+      r = __ftl_rx_exec(re.__prog, __ftl_rx_ptr(base), __ftl_rx_ptr(b), __ftl_rx_ptr(e), mode, cp);
+  }
   if (r > 0 && m) m->__set(re, base, b, e, cp);
   if (cp != caps) free(cp);
   if (r < 0) throw regex_error(11, "The complexity of an attempted match exceeded a predefined level.");

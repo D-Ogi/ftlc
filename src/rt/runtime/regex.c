@@ -181,7 +181,7 @@ static struct __ftl_rxnode* __ftl_rx_class(struct __ftl_rxp* P) {
       if (len == 1 && !rx->posix) k = nm[0] == 'd' ? 2 : nm[0] == 's' ? 4 : k;
       for (int i = 0; len == 5 && !k && i < 11; i++)
         if (!memcmp(nm, names + 5 * i, 5)) k = i + 1;
-      if (!k) { P->err = 1; return 0; }
+      if (!k) { P->err = rx->posix ? 2 : 1; return 0; }
       for (int ch = 0; ch < 256; ch++) {
         int in;
         switch (k) {
@@ -825,11 +825,28 @@ static long __ftl_dfa_bwd(struct __ftl_rx* rx, const char* lo, const char* end) 
   }
   return best;
 }
-struct __ftl_rxlist { int n; int* pc; long* caps; };
+// Prefer the longer earlier subexpression on a tie. Preserve branch order
+// for repeated groups with different start positions.
+static int __ftl_rx_prefer(const long* next, const long* prior, int n) {
+  if (next[0] != prior[0]) return next[0] < prior[0];
+  for (int i = 2; i < n; i += 2) {
+    if (next[i] != prior[i]) return prior[i] < 0;
+    if (next[i + 1] != prior[i + 1]) return next[i + 1] > prior[i + 1];
+  }
+  return 0;
+}
+struct __ftl_rxlist { int n; int* pc; long* caps; int rank; };
 static void __ftl_rx_add(struct __ftl_rxm* M, struct __ftl_rxlist* l, int* mark, int gen, int pc, long* caps, const char* sp) {
   struct __ftl_rx* rx = M->rx;
   for (;;) {
-    if (mark[pc] == gen) return;
+    int seen = mark[pc] == gen;
+    if (l->rank) {
+      // Index by program counter, including zero-width transitions. This
+      // reuses the list allocation and keeps one winning state per PC.
+      long* prior = l->caps + (long)pc * M->ncap;
+      if (seen && !__ftl_rx_prefer(caps, prior, M->ncap)) return;
+      memcpy(prior, caps, M->ncap * 8);
+    } else if (seen) return;
     mark[pc] = gen;
     switch (rx->op[pc]) {
       case RX_JMP: pc = rx->x[pc]; continue;
@@ -850,9 +867,8 @@ static void __ftl_rx_add(struct __ftl_rxm* M, struct __ftl_rxlist* l, int* mark,
         pc++;
         continue;
       default: {
-        int i = l->n++;
-        l->pc[i] = pc;
-        memcpy(l->caps + (long)i * M->ncap, caps, M->ncap * 8);
+        if (!seen) l->pc[l->n++] = pc;
+        if (!l->rank) memcpy(l->caps + (long)(l->n - 1) * M->ncap, caps, M->ncap * 8);
         return;
       }
     }
@@ -917,6 +933,7 @@ static int __ftl_rx_pike(struct __ftl_rxm* M, long* out) {
   if ((M->mode & 257) == 1 && (long)n * (M->end - M->start + 1) <= 65536)
     return __ftl_rx_bits(M, out, M->end - M->start);
   struct __ftl_rxlist a, b;
+  a.rank = b.rank = (M->mode & 1024) != 0;
   long need = ((long)n * nc * 2 + nc) * 8 + (long)n * 12;
   __ftl_rx_scratch_grow(need);
   a.caps = (long*)__ftl_rx_scratch;
@@ -957,7 +974,7 @@ static int __ftl_rx_pike(struct __ftl_rxm* M, long* out) {
     nl->n = 0;
     for (int i = 0; i < cl->n; i++) {
       int pc = cl->pc[i];
-      long* caps = cl->caps + (long)i * nc;
+      long* caps = cl->caps + (long)(cl->rank ? pc : i) * nc;
       if (matched && (M->mode & 256) && caps[0] > out[0]) continue;
       if (rx->op[pc] == RX_MATCH) {
         if ((M->mode & 2) && sp != M->end) continue;
