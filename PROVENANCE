@@ -11,3 +11,4 @@ Win64 CPU query, cache instructions and target macro selection: local changes to
 Win64 COFF C linkage and selectany data from C++: local changes to FTLC 0.5.11 (MIT with runtime exception).
 Last-match range traversal: independent change to FTLC 0.5.11 (MIT with runtime exception). Report by tejasPhaveri, https://github.com/rysana-os/ftlc/issues/2429
 x64 function memo cost limit for large relocation tables: independent change to FTLC 0.5.11 (MIT with runtime exception). Report by tejasPhaveri, https://github.com/rysana-os/ftlc/issues/2442
+Live enumeration of sized containers: independent change to FTLC 0.5.11 (MIT with runtime exception). Report by tejasPhaveri, https://github.com/rysana-os/ftlc/issues/2426

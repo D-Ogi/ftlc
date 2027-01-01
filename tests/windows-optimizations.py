@@ -37,12 +37,13 @@ with tempfile.TemporaryDirectory(prefix="ftlc opt ") as folder:
         run(*flags, "-std=c++20", "-fsyntax-only", "-DTEST_DANGLING", tables,
             reject=b"outside its lifetime")
         for opt in ("-O0", "-Os", "-O2", "-O3"):
-            last = [*flags, opt, "-std=c++23", tests / "find-last.cpp"]
-            if coff:
-                run(*last, "-c", "-o", "find-last.obj")
-            else:
-                run(*last, "-o", binary)
-                run(binary)
+            for name in ("find-last", "enumerate-live"):
+                case = [*flags, opt, "-std=c++23", tests / (name + ".cpp")]
+                if coff:
+                    run(*case, "-c", "-o", name + ".obj")
+                else:
+                    run(*case, "-o", binary)
+                    run(binary)
             for src in (tables, narrow, cpp, strings):
                 if coff and src == strings:
                     # The exception and storage checks use the whole-program runtime.

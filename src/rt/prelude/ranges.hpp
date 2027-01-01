@@ -2102,10 +2102,17 @@ template <class R, class Ad> struct __ftl_live : __ftl_view_base, __ranges_view_
   using I = decltype(declval<R&>().begin());
   static constexpr bool __sized_steps = (is_same_v<Ad, __stride_ad> || is_same_v<Ad, __chunk_ad>)
       && !__ftl_ra<I> && !__ranges_disable_sized_range<remove_cvref_t<R>> && requires(R& r) { { r.size() } -> integral; };
+  static constexpr bool __sized_enum = is_same_v<Ad, __enumerate_ad> && !__ftl_ra<I> && __ftl_bidi_iter<I>
+      && !__ftl_lazy_end<I> && !__ranges_disable_sized_range<remove_cvref_t<R>>
+      && requires(R& r) { { r.size() } -> __ftl_sz_int; };
   R* __r;
   Ad __a;
   __ftl_live(R& r, Ad a) : __r(&r), __a(a) {}
-  auto __v() const { return __a(__range_view<decltype(__r->begin())>{__r->begin(), __r->end()}); }
+  auto __v() const {
+    // Keep the live size. The iterator pair alone would walk the range to obtain the end index.
+    if constexpr (__sized_enum) return __enumerate_view<I>{__r->begin(), __r->end(), (long)__r->size()};
+    else return __a(__range_view<I>{__r->begin(), __r->end()});
+  }
   auto begin() const {
     if constexpr (is_same_v<Ad, __reverse_ad> && requires { __r->rbegin(); }) return __r->rbegin();
     else return __v().begin();
@@ -2123,7 +2130,8 @@ template <class R, class Ad> struct __ftl_live : __ftl_view_base, __ranges_view_
     if constexpr (__sized_steps) {
       const unsigned long count = __r->size();
       return count / __a.n + (count % __a.n != 0);
-    } else return __v().size();
+    } else if constexpr (__sized_enum) return (unsigned long)__r->size();
+    else return __v().size();
   }
   template <class X = __ftl_live> requires requires(const X& x) { x.__v().stride(); } auto stride() const { return __v().stride(); }
 };
