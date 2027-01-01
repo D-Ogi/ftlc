@@ -1436,7 +1436,9 @@ static Inst* available_load(Inst* a, const Inst* load, Block* b, usize pos) {
                 if (v->ty != load->ty) return nullptr;
                 if (mem == load->ty || (mem == Ty::F32 && is_float_exact(v))) return v;
                 // A narrow store truncates its operand. Only a matching load has the right extension.
-                if ((mem == Ty::I8 || mem == Ty::I16) && i->op == Op::Load && i->mem_signed == load->mem_signed)
+                // Keep pointer phis unchanged to avoid carrying a byte value around a scan loop.
+                if ((mem == Ty::I8 || mem == Ty::I16) && load->ops[0]->op == Op::Select
+                    && i->op == Op::Load && i->mem_signed == load->mem_signed)
                     return v;
                 return nullptr;
             }
