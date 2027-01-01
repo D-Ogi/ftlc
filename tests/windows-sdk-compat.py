@@ -19,6 +19,7 @@ client = r"""
 long exchange32(volatile long*,long) __asm__("_InterlockedExchange");
 long compare32(volatile long*,long,long) __asm__("_InterlockedCompareExchange");
 long long compare64(volatile long long*,long long,long long) __asm__("_InterlockedCompareExchange64");
+void *compare_ptr(void *volatile *,void *,void *) __asm__("_InterlockedCompareExchangePointer");
 long or32(volatile long*,long) __asm__("_InterlockedOr");
 long inc32(volatile long*) __asm__("_InterlockedIncrement");
 unsigned long long read64(unsigned long) __asm__("__readgsqword");
@@ -27,9 +28,16 @@ float round32(float) __asm__("__roundf");
 enum { workers = 8, rounds = 25000 };
 static volatile long count, mask;
 static volatile long long total;
+static void *volatile winner;
+static int tokens[workers];
+static volatile long wins;
 static DWORD WINAPI run_worker(void *arg) {
     long bit = 1L << (uintptr_t)arg;
     if (or32(&mask, bit) & bit) return 1;
+    void *token = &tokens[(uintptr_t)arg];
+    void *prior = compare_ptr(&winner, token, NULL);
+    if (!prior) inc32(&wins);
+    if (compare_ptr(&winner, NULL, NULL) != (prior ? prior : token)) return 4;
     if ((void*)(uintptr_t)read64(offsetof(NT_TIB, Self)) != NtCurrentTeb()) return 2;
     for (int i = 0; i < rounds; ++i) {
         long k = inc32(&count);
@@ -54,6 +62,11 @@ int main(void) {
     if (inc32(&x) != LONG_MIN || x != LONG_MIN) return 5;
     if (compare64(&y, 3, 0x87654321LL) != 0x1234567887654321LL || y != 0x1234567887654321LL) return 6;
     if (compare64(&y, -1, 0x1234567887654321LL) != 0x1234567887654321LL || y != -1) return 7;
+    void *volatile ptr = (void *)&x;
+    void *wrong = (void *)((uintptr_t)&x ^ ((uintptr_t)1 << 32));
+    if (compare_ptr(&ptr, NULL, wrong) != (void *)&x || ptr != (void *)&x) return 13;
+    if (compare_ptr(&ptr, (void *)&y, (void *)&x) != (void *)&x || ptr != (void *)&y) return 14;
+    if (compare_ptr(&ptr, NULL, (void *)&y) != (void *)&y || ptr) return 15;
     const float values[] = {-2.5f,-1.5f,-0.5f,-0.4f,-0.0f,0.0f,0.4f,0.5f,1.5f,2.5f,8388609.f,INFINITY,-INFINITY,NAN};
     for (unsigned i = 0; i < sizeof(values) / sizeof(*values); ++i) {
         float a = round32(values[i]), b = roundf(values[i]);
@@ -70,6 +83,7 @@ int main(void) {
         if (!GetExitCodeThread(h[i], &code) || code) return 11;
         CloseHandle(h[i]);
     }
+    if (wins != 1 || !winner) return 16;
     printf("count %ld total %lld mask %ld\n", count, total, mask);
     return count == workers*rounds && total == count && mask == (1L<<workers)-1 ? 0 : 12;
 }
@@ -82,7 +96,7 @@ with tempfile.TemporaryDirectory() as tmp:
     syms = sp.check_output(["llvm-nm", "--undefined-only", "client.obj"], cwd=tmp, text=True)
     names = {line.split()[-1] for line in syms.splitlines() if line.strip()}
     for sym in ("_InterlockedExchange", "_InterlockedCompareExchange", "_InterlockedCompareExchange64",
-                "_InterlockedOr", "_InterlockedIncrement", "__readgsqword", "__roundf"):
+                "_InterlockedCompareExchangePointer", "_InterlockedOr", "_InterlockedIncrement", "__readgsqword", "__roundf"):
         if sym not in names:
             raise RuntimeError(f"Caller did not reference {sym}")
     for opt in ("-O0", "-O3"):

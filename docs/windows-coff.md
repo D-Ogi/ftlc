@@ -81,8 +81,8 @@ python tests/windows-sdk-compat.py ..\stage2\ftlc-win64.exe
 ```
 
 This object implements the 32-bit exchange, increment and bitwise OR calls
-and the 32-bit and 64-bit compare-exchange calls with sequentially consistent
-atomic operations. It also provides the x64 GS read and the C++ library
+and compare-exchange for 32-bit integers, 64-bit integers and pointers.
+All these operations use sequential consistency. It also provides the x64 GS read and the C++ library
 helper `__roundf`. Link the C runtime for `roundf`. Use the same CRT choice
 for the whole application. The test needs clang-cl, lld-link and llvm-nm.
 It checks the external references in the caller, return values, rounding,

@@ -19,6 +19,11 @@ long long _InterlockedCompareExchange64(volatile long long *p, long long value, 
     return expected;
 }
 
+void *_InterlockedCompareExchangePointer(void *volatile *p, void *value, void *expected) {
+    __atomic_compare_exchange_n(p, &expected, value, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return expected;
+}
+
 long _InterlockedOr(volatile long *p, long mask) {
     return __atomic_fetch_or(p, mask, __ATOMIC_SEQ_CST);
 }
