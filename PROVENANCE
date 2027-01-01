@@ -13,3 +13,4 @@ Last-match range traversal: independent change to FTLC 0.5.11 (MIT with runtime 
 x64 function memo cost limit for large relocation tables: independent change to FTLC 0.5.11 (MIT with runtime exception). Report by tejasPhaveri, https://github.com/rysana-os/ftlc/issues/2442
 Live enumeration of sized containers: independent change to FTLC 0.5.11 (MIT with runtime exception). Report by tejasPhaveri, https://github.com/rysana-os/ftlc/issues/2426
 Owning coroutine results: local adaptation for FTLC 0.5.11 (MIT with runtime exception). Report by tejasPhaveri, https://github.com/rysana-os/ftlc/issues/2427
+Floating-point complex addition, subtraction and scaling: independent change to FTLC 0.5.11 (MIT with runtime exception). Report by tejasPhaveri, https://github.com/rysana-os/ftlc/issues/2438

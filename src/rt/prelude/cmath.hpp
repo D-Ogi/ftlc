@@ -917,15 +917,27 @@ template <class T> complex<T> __ftl_cmul_inf(T a, T b, T c, T d) {
   const T I = numeric_limits<T>::infinity();
   return complex<T>(I * (a * c - b * d), I * (a * d + b * c));
 }
-template <class T> constexpr complex<T> operator+(const complex<T>& a, const complex<T>& b) { complex<T> r = a; return r += b; }
+template <class T> constexpr complex<T> operator+(const complex<T>& a, const complex<T>& b) {
+  if constexpr (is_floating_point_v<T>) return complex<T>(a.real() + b.real(), a.imag() + b.imag());
+  else { complex<T> r = a; return r += b; }
+}
 template <class T> constexpr complex<T> operator+(const complex<T>& a, const T& b) { complex<T> r = a; return r += b; }
 template <class T> constexpr complex<T> operator+(const T& a, const complex<T>& b) { complex<T> r = b; return r += a; }
-template <class T> constexpr complex<T> operator-(const complex<T>& a, const complex<T>& b) { complex<T> r = a; return r -= b; }
+template <class T> constexpr complex<T> operator-(const complex<T>& a, const complex<T>& b) {
+  if constexpr (is_floating_point_v<T>) return complex<T>(a.real() - b.real(), a.imag() - b.imag());
+  else { complex<T> r = a; return r -= b; }
+}
 template <class T> constexpr complex<T> operator-(const complex<T>& a, const T& b) { complex<T> r = a; return r -= b; }
 template <class T> constexpr complex<T> operator-(const T& a, const complex<T>& b) { return complex<T>(a - b.real(), -b.imag()); }
 template <class T> constexpr complex<T> operator*(const complex<T>& a, const complex<T>& b) { complex<T> r = a; return r *= b; }
-template <class T> constexpr complex<T> operator*(const complex<T>& a, const T& b) { complex<T> r = a; return r *= b; }
-template <class T> constexpr complex<T> operator*(const T& a, const complex<T>& b) { complex<T> r = b; return r *= a; }
+template <class T> constexpr complex<T> operator*(const complex<T>& a, const T& b) {
+  if constexpr (is_floating_point_v<T>) return complex<T>(a.real() * b, a.imag() * b);
+  else { complex<T> r = a; return r *= b; }
+}
+template <class T> constexpr complex<T> operator*(const T& a, const complex<T>& b) {
+  if constexpr (is_floating_point_v<T>) return b * a;
+  else { complex<T> r = b; return r *= a; }
+}
 template <class T> constexpr complex<T> operator/(const complex<T>& a, const complex<T>& b) { complex<T> r = a; return r /= b; }
 template <class T> constexpr complex<T> operator/(const complex<T>& a, const T& b) { complex<T> r = a; return r /= b; }
 template <class T> constexpr complex<T> operator/(const T& a, const complex<T>& b) { complex<T> r = a; return r /= b; }

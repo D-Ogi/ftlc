@@ -46,7 +46,8 @@ with tempfile.TemporaryDirectory(prefix="ftlc opt ") as folder:
                     run(binary)
             for src, standard in ((tables, "-std=c++20"), (narrow, "-std=c11"),
                                   (cpp, "-std=c++20"), (strings, "-std=c++20"),
-                                  (tests / "enumerate-wide.cpp", "-std=c++23")):
+                                  (tests / "enumerate-wide.cpp", "-std=c++23"),
+                                  (tests / "complex-components.cpp", "-std=c++20")):
                 if coff and src == strings:
                     # The exception and storage checks use the whole-program runtime.
                     continue
