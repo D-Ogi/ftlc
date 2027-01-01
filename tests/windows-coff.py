@@ -81,6 +81,31 @@ with tempfile.TemporaryDirectory(prefix="ftlc coff ") as folder:
         run(root / "client.exe")
         print(opt, "COFF, DLL, Clang caller OK")
 
+    # The UCRT builtin form and the compiler header must agree in both orders.
+    crt = "#define offsetof(s,m) __builtin_offsetof(s,m)\n"
+    header = "#include <cstddef>\n"
+    layout = """
+struct Row { char a; int b[3]; };
+static_assert(offsetof(Row, b[1]) == 8);
+"""
+    offset_cmd = [coff, "--cache=off", "-std=c++20", "-Werror", "-c", "offset.cpp", "-o", "offset.obj"]
+    for includes in (header, crt + header, header + crt):
+        (root / "offset.cpp").write_text(includes + layout, encoding="ascii")
+        run(*offset_cmd)
+    c_header = "#include <stddef.h>\n"
+    c_layout = """
+struct Row { char a; int b[3]; };
+#define MEMBER b[1]
+_Static_assert(offsetof(struct Row, MEMBER) == 8, "wrong offset");
+"""
+    for includes in (c_header, crt + c_header, c_header + crt):
+        (root / "offset.c").write_text(includes + c_layout, encoding="ascii")
+        run(coff, "--cache=off", "-std=c11", "-Werror", "-c", "offset.c", "-o", "offset.obj")
+    (root / "offset.cpp").write_text(header + "#define offsetof(s,m) 42\n", encoding="ascii")
+    bad = subprocess.run(offset_cmd, cwd=root, env=env, capture_output=True, timeout=30)
+    if bad.returncode == 0 or b"'offsetof' redefined" not in bad.stderr:
+        raise RuntimeError("expected an error for a conflicting offsetof macro")
+
     # Keep C++ linkage. A C export would not exercise MSVC name mangling.
     (root / "math.cpp").write_text(
         "namespace example { long mix(long x, long y) { return x * 3 - y; } }\n",

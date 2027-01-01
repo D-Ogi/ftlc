@@ -131,6 +131,13 @@ list and coroutine tests with the whole-program compiler. For these
 tests, the Win64 object compiler checks compilation only. Linking a
 coroutine requires the corresponding runtime.
 
+## Mixing C and C++ headers on Win64
+
+When a C++ source uses both UCRT `<stddef.h>` and the compiler's
+`<cstddef>`, pass `-D_CRT_USE_BUILTIN_OFFSETOF=1`. Both headers then
+define `offsetof` with the same builtin. Keep `-Werror` on and use
+`-isystem` for the SDK include directories only.
+
 ## Windows SDK headers for C
 
 The Win64 compiler accepts a subset of the MSVC and Windows SDK headers.

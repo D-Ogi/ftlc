@@ -1283,6 +1283,8 @@ struct RawLexer {
                 rest = sp == StringView::npos ? StringView() : rest.substr(sp + 1);
 #if defined(FTL_ABI_WIN64)
                 if (lex_options.coff) {
+                    // Match the UCRT builtin form when C and C++ headers are mixed.
+                    if (word == "offsetof") { define_line(at, "offsetof(s,m) __builtin_offsetof(s,m)"); continue; }
                     if (word == "stdin") { define_line(at, "stdin (__acrt_iob_func(0))"); continue; }
                     if (word == "stdout") { define_line(at, "stdout (__acrt_iob_func(1))"); continue; }
                     if (word == "stderr") { define_line(at, "stderr (__acrt_iob_func(2))"); continue; }
