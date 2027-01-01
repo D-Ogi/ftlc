@@ -194,7 +194,16 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
             bool access = (i->op == Op::Load || i->op == Op::Store) && k == 0;
             if (!access && i->op != Op::MemCopy && !(i->op == Op::Add && k == 0 && base[i->id] == a))
                 escapes[a->id] = 1;
-            if (i->op == Op::MemCopy && k == 1) read_all[a->id] = 1;
+            if (i->op == Op::MemCopy && k == 1) {
+                i64 start = base_off[iops[k]->id];
+                if (i->imm > 0 && i->imm < a->imm && within(start, i->imm, 0, a->imm)) {
+                    Local& l = field_widths[lno[a->id]];
+                    l.reads.push_back({start, i->imm});
+                    // A subobject copy marks a field boundary even without a typed load.
+                    if (start && none_of(l.fields, [&](const auto& fl) { return fl.first == start; }))
+                        l.fields.push_back({start, Ty::None});
+                } else read_all[a->id] = 1;
+            }
             if (!access) continue;
             i64 o = base_off[i->ops[0]->id];
             if (o < 0 || !ty_size(i->mem)) {
