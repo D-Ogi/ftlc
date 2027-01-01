@@ -2513,6 +2513,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     usize prog_end_ = 0;
     void shift_token_tables(usize after, isize by) {
         for (LexResult::AttrRec& r : lx_.attrs) r.at = u32(r.at + (r.at > after ? by : 0));
+        for (u32& at : lx_.unused_prefixes) if (at > after) at = u32(at + by);
         for (LexResult::HostAttr& h : lx_.host_attrs) h.at = u32(h.at + (h.at > after ? by : 0));
         if (prog_end_ > after) prog_end_ = usize(isize(prog_end_) + by);
     }

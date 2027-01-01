@@ -646,11 +646,15 @@ static bool rewrite_vector_typedef(
     return true;
 }
 
-static thread_local Vec<LexResult::AttrRec>* strip_recs = nullptr;
+static thread_local LexResult* strip_result = nullptr;
 static void insert_tokens(Vec<Token>& t, usize k, usize& w, const Vec<Token>& ins) {
     usize n = ins.size();
-    if (strip_recs)
-        for (usize r = strip_recs->size(); r-- > 0 && (*strip_recs)[r].at >= k;) (*strip_recs)[r].at += u32(n);
+    if (strip_result) {
+        auto& attrs = strip_result->attrs;
+        for (usize r = attrs.size(); r-- > 0 && attrs[r].at >= k;) attrs[r].at += u32(n);
+        auto& unused = strip_result->unused_prefixes;
+        for (usize r = unused.size(); r-- > 0 && unused[r] >= k;) unused[r] += u32(n);
+    }
     for (usize j = w; j-- > k;) t[j + n] = t[j];
     for (usize j = 0; j < n; ++j) t[k + j] = ins[j];
     w += n;
@@ -959,7 +963,7 @@ static void drop_foreign_attributes(Vec<Token>& t, usize from, usize to, bool cx
 
 static void strip_attributes(LexResult& lx, usize from, bool cxx) {
     Vec<Token>& t = lx.tokens;
-    strip_recs = &lx.attrs;
+    strip_result = &lx;
     u32 sym_ai = interner().intern("always_inline"), sym_ai2 = interner().intern("__always_inline__");
     u32 sym_nua = interner().intern("no_unique_address"), sym_nua_mark = interner().intern("__ftl_no_unique_address");
     u32 sym_asm = interner().intern("asm"), sym_asm2 = interner().intern("__asm__"),
@@ -1386,7 +1390,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
             }
             if (i + 3 < t.size() && (t[i + 2].kind != Tok::LParen || t[i + 3].kind == Tok::LParen))
                 error(t[i + 2].loc(), "expected '__attribute__((name, ...))': two parentheses around the attribute list");
-            bool packed = false, aligned = false;
+            bool packed = false, aligned = false, unused = false;
             u16 fattrs = 0;
             u64 target_isa = 0;
             u64 nonnull = 0;
@@ -1448,6 +1452,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                     fattrs |= FnAttr::Const;
                 } else if (d == 2 && t[i].kind == Tok::Ident) {
                     StringView a = attr_plain_name(interner().name(t[i].sym));
+                    unused |= a == "unused";
                     if (a == "hardbool") fatal_unsupported(t[i].loc(), Unsupported::hardbool);
 #if !defined(FTL_ABI_WIN64)
                     if (a == "ms_abi") fatal_unsupported(t[i].loc(), Unsupported::ms_abi);
@@ -1571,6 +1576,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
             } else if (!vsize.empty() && !rewrite_vector_typedef(t, from, w, i, at, vsize, cxx)) {
                 place_vector_size(t, from, w, i, at, vsize, cxx ? sym_gvec_mark : sym_vsize_mark);
             }
+            if (unused && !class_head) lx.unused_prefixes.push_back(u32(w));
             if (!class_head
                 && (rec.fn || rec.isa || rec.align || rec.init_prio || rec.alias || rec.section || rec.format || rec.nonnull
                     || init_fn[0] || init_fn[1] || host[0] || host[1] || host[2])) {
@@ -1883,7 +1889,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                         n.suffix = 0;
                         insert_alignas(t, from, w, t[k], interner().intern("__ftl_mode"), {n}, prefix, true);
                     }
-                bool nua = false, aligned = false, enum_packed = false, field_packed = false;
+                bool nua = false, aligned = false, enum_packed = false, field_packed = false, unused = false;
                 u16 fattrs = 0;
                 u64 target_isa = 0;
                 u32 init_prio = 0;
@@ -1908,6 +1914,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                     if (a == "ms_abi") fatal_unsupported(t[k].loc(), Unsupported::ms_abi);
 #endif
                     nua |= sym == sym_nua;
+                    unused |= a == "unused" || a == "maybe_unused";
                     if (a == "deprecated") fattrs |= FnAttr::Deprecated;
                     if (k + 2 < j && t[k + 2].kind == Tok::StrLit) {
                         const String& str = lx.strings[t[k + 2].str];
@@ -2018,6 +2025,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                     gnu.suffix |= SufGnuAligned;
                     place_aligned(gnu, align_arg, false, i, rec.align);
                 }
+                if (unused && !class_head) lx.unused_prefixes.push_back(u32(w));
                 if (rec.fn || rec.isa || rec.align || rec.init_prio || rec.alias || rec.section || rec.abi_tag
                     || init_fn[0] || init_fn[1] || host[0] || host[1] || host[2]) {
                     rec.at = u32(w);
@@ -2033,7 +2041,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
         t[w++] = t[i++];
     }
     t.resize(w);
-    strip_recs = nullptr;
+    strip_result = nullptr;
 }
 
 ParseSetup parse_setup;

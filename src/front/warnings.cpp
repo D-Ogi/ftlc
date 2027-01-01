@@ -282,7 +282,9 @@ void Parser::finish_function_warnings(Func* f, Stmt* body, usize body_start, int
                 const Token &prev = toks_[c.from - 1], &first = toks_[c.from];
                 return prev.line < first.line && diag_source_between_has(prev.line, prev.col + 1, first.line, first.col, a);
             };
-            if (!used && !marked("maybe_unused") && !marked("(unused")) {
+            // A macro can hide a leading attribute from the source spelling.
+            if (!used && !marked("maybe_unused") && !marked("(unused")
+                && !std::ranges::binary_search(lx_.unused_prefixes, u32(c.from))) {
                 StringView n = interner().name(c.v->name);
                 warning(Warn::UnusedVariable, c.v->loc, "unused variable '{}'", n);
             }

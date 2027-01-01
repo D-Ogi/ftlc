@@ -248,6 +248,7 @@ struct LexResult {
         u64 isa = 0;
     };
     Vec<AttrRec> attrs;
+    Vec<u32> unused_prefixes;
     Vec<String> attr_texts;
     Vec<Pair<u32, String>> pragma_targets;
     struct HostAttr {
