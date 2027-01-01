@@ -1,0 +1,54 @@
+"""Run the Windows C and C++ optimizer tests with the two native FTLC builds."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("coff", type=Path, help="Win64 COFF compiler")
+parser.add_argument("native", type=Path, help="whole-program Windows compiler")
+args = parser.parse_args()
+tests = Path(__file__).resolve().parent
+tables = tests / "constexpr-temporary-array.cpp"
+narrow = tests / "narrow-select.c"
+strings = tests / "string-move-append.cpp"
+
+with tempfile.TemporaryDirectory(prefix="ftlc opt ") as folder:
+    root = Path(folder)
+    env = dict(os.environ, TEMP=folder, TMP=folder, TMPDIR=root.as_posix(),
+               FTLC_CACHE_DIR=(root / "cache").as_posix())
+    cpp = root / "narrow.cpp"
+    cpp.write_bytes(narrow.read_bytes())
+    binary = root / "test.exe"
+
+    def run(*cmd, reject=None):
+        proc = subprocess.run(cmd, cwd=root, env=env, capture_output=True, timeout=60)
+        if reject is None:
+            ok = proc.returncode == 0
+        else:
+            ok = proc.returncode == 1 and reject in proc.stderr
+        if not ok:
+            raise RuntimeError(f"{cmd}: {proc.returncode} {proc.stdout!r} {proc.stderr!r}")
+
+    for coff, compiler in [(False, args.native), (True, args.coff)]:
+        flags = [compiler.resolve(strict=True), "--cache=off", "-j1"]
+        run(*flags, "-std=c++20", "-fsyntax-only", tables)
+        run(*flags, "-std=c++20", "-fsyntax-only", "-DTEST_DANGLING", tables,
+            reject=b"outside its lifetime")
+        for opt in ("-O0", "-Os", "-O2", "-O3"):
+            for src in (tables, narrow, cpp, strings):
+                if coff and src == strings:
+                    # The exception and storage checks use the whole-program runtime.
+                    continue
+                cmd = [*flags, opt, "-std=c11" if src == narrow else "-std=c++20"]
+                if src == cpp:
+                    cmd.append("-DTEST_STD_MAX")
+                if coff:
+                    run(*cmd, "-c", src, "-o", "test.obj")
+                    run("clang-cl", "/nologo", "-fuse-ld=lld", "test.obj", "/Fetest.exe",
+                        "/link", "/defaultlib:libcmt", "/defaultlib:oldnames")
+                else:
+                    run(*cmd, src, "-o", binary)
+                run(binary)
+            print(compiler.name, opt, "OK")

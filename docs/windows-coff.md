@@ -48,6 +48,7 @@ Use a Windows x64 developer shell with clang-cl, lld-link and the MSVC libraries
 
 ```powershell
 python tests/windows-coff.py ..\stage2\ftlc-win64.exe ..\stage2\ftlc.exe
+python tests/windows-optimizations.py ..\stage2\ftlc-win64.exe ..\stage2\ftlc.exe
 python tests/windows-ffi/check.py ..\stage2\ftlc.exe
 pwsh -NoProfile -File tests/windows-rsp.ps1 -Compiler ..\stage2\ftlc.exe
 ```
