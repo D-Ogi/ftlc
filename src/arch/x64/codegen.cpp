@@ -949,7 +949,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         i64 copy_saved = 0, exits = 0;
         u64 ops[2] = {0, 0};
         u32 tys = 0;
-        bool stack_args = false, ymm = false, zmm = false, tls = false, frame_addr = false;
+        bool stack_args = false, ymm = false, zmm = false, tls = false, frame_addr = false, copy_xmm = false;
     };
     [[gnu::always_inline]] void frame_note(FrameScan& s, const Inst* i) const {
 #define FTL_FRAME_OPS(b) (b(Op::VOp) | b(Op::GlobalAddr) | b(Op::MemCopy) | b(Op::Call) | b(Op::Ret) | b(Op::Syscall))
@@ -966,6 +966,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
             s.tls |= i->imm >= 0 && mod_.globals[i->imm].tls;
         } else if (op == Op::MemCopy) {
             s.copy_saved += 2 * (i->imm / 16 - i->imm / 32 - i->imm % 32 / 16);
+            s.copy_xmm |= i->imm >= 16;
         } else if (op == Op::Syscall) {
             AsmOp k = asm_kind(i);
             s.frame_addr |= k == AsmOp::FrameAddr || k == AsmOp::VaSaveArea;
@@ -980,7 +981,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         auto has_ty = [&](Ty t) { return (s.tys >> u32(t) & 1) != 0; };
         zmm |= has_ty(Ty::V512);
         ymm |= zmm || has_ty(Ty::V256);
-        bool vec = ymm || has_ty(Ty::V2F64) || has_ty(Ty::V128);
+        bool vec = ymm || has_ty(Ty::V2F64) || has_ty(Ty::V128) || s.copy_xmm;
         ivec_insts_ = has_ty(Ty::V128) || has_ty(Ty::V256) || has_ty(Ty::V512) || seen(Op::VOp);
         bool calls = seen(Op::Call);
         if (opt_ && avx_ && s.copy_saved > s.exits) ymm = vec = true;
