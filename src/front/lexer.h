@@ -478,6 +478,14 @@ extern bool fcommon;
 extern const Vec<u8>* unit_contracts;
 extern const Vec<u8>* unit_common;
 extern Vec<Pair<String, String>> macro_prefix_map;
+// The last matching prefix wins. Do not remap its replacement.
+inline void remap_macro_file(String& name) {
+    for (usize m = macro_prefix_map.size(); m-- > 0;)
+        if (name.starts_with(macro_prefix_map[m].first)) {
+            name = macro_prefix_map[m].second + name.substr(macro_prefix_map[m].first.size());
+            return;
+        }
+}
 extern Vec<Pair<u32, String>> unit_base_files;
 void lex(StringView src, LexResult& out, bool lazy_bodies = false,
          void (*before_output)(void*, const Token*, usize, LexResult&) = nullptr, void* hook_arg = nullptr);

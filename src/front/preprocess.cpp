@@ -4759,11 +4759,7 @@ struct Preprocessor {
                     if (first <= at) name = unit;
                 if (name.empty()) name = df && *df ? String(df) : "input.c";
             }
-            for (usize m = macro_prefix_map.size(); m-- > 0;)
-                if (name.starts_with(macro_prefix_map[m].first)) {
-                    name = macro_prefix_map[m].second + name.substr(macro_prefix_map[m].first.size());
-                    break;
-                }
+            remap_macro_file(name);
             lx.strings.push_back(std::move(name));
             dst->push_back(f);
             return true;

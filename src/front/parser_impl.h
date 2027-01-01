@@ -2923,13 +2923,17 @@ class Parser : TokenCursor, ParseState, SoftState {
             marks_by_file_[mf].push_back(u32(marks_filed_));
         }
         auto it = marks_by_file_.find(file);
-        if (it == marks_by_file_.end()) return line;
-        const Vec<u32>& ks = it->second;
-        auto k = std::upper_bound(ks.begin(), ks.end(), at.line, [&](u32 l, u32 i) { return l < marks[i].from; });
-        if (k == ks.begin()) return line;
-        const LexResult::LineMark& m = marks[*(k - 1)];
-        if (!m.file.empty()) *shown = m.file;
-        return u32(line + m.delta);
+        if (it != marks_by_file_.end()) {
+            const Vec<u32>& ks = it->second;
+            auto k = std::upper_bound(ks.begin(), ks.end(), at.line, [&](u32 l, u32 i) { return l < marks[i].from; });
+            if (k != ks.begin()) {
+                const LexResult::LineMark& m = marks[*(k - 1)];
+                if (!m.file.empty()) *shown = m.file;
+                line = u32(line + m.delta);
+            }
+        }
+        remap_macro_file(*shown);
+        return line;
     }
     mutable UnorderedMap<const char*, Vec<u32>> marks_by_file_;
     mutable usize marks_filed_ = 0;
