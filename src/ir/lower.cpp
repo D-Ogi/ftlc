@@ -1799,7 +1799,16 @@ class Lowerer {
             default: return v;
         }
     }
-#if !defined(FTL_ABI_WIN64)
+#if defined(FTL_ABI_WIN64)
+    // Keep the memory operation at its natural register width so that
+    // inlining can forward small aggregate copies through their fields.
+    Inst* win64_load_value(Inst* p, u32 size) {
+        Inst* ld = emit(Op::Load, size == 8 ? Ty::I64 : Ty::I32, {p});
+        ld->mem = size == 1 ? Ty::I8 : size == 2 ? Ty::I16 : size == 4 ? Ty::I32 : Ty::I64;
+        ld->mem_signed = false;
+        return size == 8 ? ld : emit(Op::ZExt, Ty::I64, {ld});
+    }
+#else
     Inst* sysv_load_word(Inst* base, u32 off, u32 len, Ty wty) {
         Inst* p = off ? offset(base, off) : base;
         if (wty == Ty::V128 || wty == Ty::V256 || wty == Ty::F64) {
@@ -1981,6 +1990,7 @@ class Lowerer {
                 const Type* vt = src->params[i]->ty->base;
                 Inst* tmp = new_alloca(vt->size, max<u32>(vt->align, 8));
                 Ty m = vt->size == 1 ? Ty::I8 : vt->size == 2 ? Ty::I16 : vt->size == 4 ? Ty::I32 : Ty::I64;
+                if (vt->size < 8 && a->ty == Ty::I64) a = emit(Op::Trunc, Ty::I32, {a});
                 Inst* st = emit(Op::Store, Ty::None, {tmp, a});
                 st->mem = m;
                 a = tmp;
@@ -4313,12 +4323,7 @@ class Lowerer {
                         if (ai == e->fn->fp_id) { fp_val = v; continue; }
                         if (reg_ret && ai == 0) { reg_ret_dst = v; continue; }
                         if (ai < e->fn->ty->params.size() && win64_byval_in_reg(e->fn->ty->params[ai])) {
-                            u32 sz = e->fn->ty->params[ai]->base->size;
-                            Ty m = sz == 1 ? Ty::I8 : sz == 2 ? Ty::I16 : sz == 4 ? Ty::I32 : Ty::I64;
-                            Inst* ld = emit(Op::Load, Ty::I64, {v});
-                            ld->mem = m;
-                            ld->mem_signed = false;
-                            v = ld;
+                            v = win64_load_value(v, e->fn->ty->params[ai]->base->size);
                         } else if (ai < e->fn->ty->params.size() && abi_ty(e->fn->ty->params[ai]) == Ty::F32 && v->ty == Ty::F64) {
                             v = to_f32(v);
                         }
@@ -4376,12 +4381,7 @@ class Lowerer {
                         for (usize ai = this_idx + 1; ai < args.size(); ++ai) {
                             Inst* v = vals[ai];
                             if (ai < vf->ty->params.size() && win64_byval_in_reg(vf->ty->params[ai])) {
-                                u32 sz = vf->ty->params[ai]->base->size;
-                                Ty m = sz == 1 ? Ty::I8 : sz == 2 ? Ty::I16 : sz == 4 ? Ty::I32 : Ty::I64;
-                                Inst* ld = emit(Op::Load, Ty::I64, {v});
-                                ld->mem = m;
-                                ld->mem_signed = false;
-                                v = ld;
+                                v = win64_load_value(v, vf->ty->params[ai]->base->size);
                             } else if (ai < vf->ty->params.size() && abi_ty(vf->ty->params[ai]) == Ty::F32 && v->ty == Ty::F64) {
                                 v = to_f32(v);
                             }
@@ -4616,12 +4616,7 @@ class Lowerer {
                         continue;
                     }
                     if (ai < 64 && (callee->win64_val_params >> ai & 1)) {
-                        u32 sz = e->fn->ty->params[ai]->base->size;
-                        Ty m = sz == 1 ? Ty::I8 : sz == 2 ? Ty::I16 : sz == 4 ? Ty::I32 : Ty::I64;
-                        Inst* ld = emit(Op::Load, Ty::I64, {v});
-                        ld->mem = m;
-                        ld->mem_signed = false;
-                        v = ld;
+                        v = win64_load_value(v, e->fn->ty->params[ai]->base->size);
                     }
 #else
                     if (opts_.coff && callee->sysv_ret.kind == 1 && ai == 0) {
