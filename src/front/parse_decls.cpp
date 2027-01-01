@@ -8140,7 +8140,8 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
     bool selectany_def = cxx() && ds.is_inline && weak_definition();
 #if defined(FTL_ABI_WIN64)
     // Keep an unreferenced definition available to another object in the link.
-    if (!cxx() && lex_options.coff && var_attrs_ && var_attrs_->selectany && init && !ds.static_kw) {
+    if (lex_options.coff && var_attrs_ && var_attrs_->selectany && init && !ds.static_kw
+        && (!cxx() || (g->extern_c && !g->internal_linkage))) {
         g->is_inline = true;
         g->force_emit = true;
     }

@@ -733,7 +733,11 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
 #if defined(FTL_ABI_WIN64)
                 // In COFF the external CRT supplies the implementation. A Windows
                 // prototype may differ from the built-in one even at equal arity.
-                if (lex_options.coff && !cxx() && head->c_runtime && !ty->noproto && !is(Tok::LBrace))
+                // A global extern "C" declaration in C++ names the same CRT
+                // function, not an overload of the internal LP64 declaration.
+                if (lex_options.coff && head->c_runtime && !ty->noproto && !is(Tok::LBrace)
+                    && (!cxx() || (user_extern_c_ && !cur_ns_ && !cur_class_ && !head->next_overload
+                                   && replaces_library(head->ty, ty))))
                     return user_entry(make());
 #endif
                 auto kind = [](const Type* t) { return t->is_float() ? 1 : t->is_integer() ? 2 : t->is_ptr() ? 3 : 4; };

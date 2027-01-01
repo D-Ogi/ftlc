@@ -89,3 +89,8 @@ Callers must check CPU support before using CLFLUSH and CLFLUSHOPT. The test
 reports which instructions it could execute. The SDK adapter uses MFENCE for
 `__faststorefence`. Include <intrin.h> for the two-argument `__cpuid`. The
 GNU macro in <cpuid.h> takes five arguments and has priority when defined.
+
+The Win64 COFF test also checks C++ declarations of C runtime functions
+with 64-bit counts. It links two unreferenced C-linkage selectany constants
+from C++ with a separate C reader. Other C++ templates, overloads and
+class ABIs require separate tests before using a library across compilers.

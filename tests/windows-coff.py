@@ -95,6 +95,71 @@ with tempfile.TemporaryDirectory(prefix="ftlc coff ") as folder:
     run(root / "caller.exe")
     print("C++ caller OK")
 
+    # The Win64 CRT takes size_t. A second overload taking unsigned long
+    # makes even calls with an integer literal ambiguous in the runtime.
+    (root / "counts.cpp").write_text(r"""
+using Count = unsigned long long;
+extern "C" {
+void *memcpy(void *, const void *, Count);
+void *memset(void *, int, Count);
+void *memmove(void *, const void *, Count);
+int memcmp(const void *, const void *, Count);
+void *memchr(const void *, int, Count);
+int strncmp(const char *, const char *, Count);
+int check(const char *src, char *out, Count n) {
+    if (memset(out, '#', 1026) != out) return 1;
+    if (memcpy(out, src, n) != out) return 2;
+    if (memcmp(out, src, n) || strncmp(out, src, n)) return 3;
+    if (memmove(out + 1, out, n) != out + 1) return 4;
+    if (memchr(out, '#', 1026) != (n ? out + n + 1 : out)) return 5;
+    return memcmp(out + 1, src, n) ? 6 : 0;
+}
+}
+""", encoding="ascii")
+    (root / "counts-client.c").write_text(r"""
+#include <string.h>
+int check(const char *, char *, size_t);
+int main(void) {
+    char src[1024], out[1026];
+    for (int i = 0; i < 1024; ++i) src[i] = 'a' + i % 23;
+    for (int n = 0; n <= 1024; ++n) {
+        int rc = check(src, out, n);
+        if (rc) return rc;
+        if (memcmp(out + 1, src, n) || out[n+1] != '#') return 7;
+    }
+    return 0;
+}
+""", encoding="ascii")
+    for opt in ("-O0", "-O3"):
+        run(coff, "--cache=off", "-std=c++17", opt, "-c", "counts.cpp")
+        run("clang-cl", "/nologo", "/O2", "/MT", "-fuse-ld=lld",
+            "counts-client.c", "counts.obj", "/Fecounts.exe")
+        run(root / "counts.exe")
+        print(opt, "C++ CRT sizes OK")
+
+    # Neither defining object uses the constant. A third object must be
+    # able to find it, and two identical definitions must link together.
+    (root / "constant.cpp").write_text(r"""
+struct Record { unsigned word[4]; };
+extern "C" const Record shared;
+extern "C" const Record __declspec(selectany) shared = {{11, 22, 33, 44}};
+""", encoding="ascii")
+    (root / "read.c").write_text(r"""
+struct Record { unsigned word[4]; };
+extern const struct Record shared;
+int main(void) {
+    for (unsigned i = 0; i < 4; ++i)
+        if (shared.word[i] != (i + 1) * 11) return 1;
+    return 0;
+}
+""", encoding="ascii")
+    run(coff, "--cache=off", "-std=c++17", "-O3", "-c", "constant.cpp")
+    (root / "second.obj").write_bytes((root / "constant.obj").read_bytes())
+    run("clang-cl", "/nologo", "/O2", "/MT", "-fuse-ld=lld",
+        "read.c", "constant.obj", "second.obj", "/Feread.exe")
+    run(root / "read.exe")
+    print("C++ selectany definitions OK")
+
     # The cache must restore an object, even with no main function.
     obj = root / "cached.obj"
     for i in range(2):
