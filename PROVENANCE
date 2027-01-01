@@ -6,3 +6,4 @@ Martin Griffiths (martindgriffiths), rysana-os/ftlc issue 2409, ftlc_0.5.10_full
 String append after move: independent implementation in FTLC 0.5.11 (MIT with runtime exception). Performance report by tejasPhaveri, https://github.com/rysana-os/ftlc/issues/2424
 Constant evaluation of large initializers: independent implementation in FTLC 0.5.11 (MIT with runtime exception). Report by tejasPhaveri, https://github.com/rysana-os/ftlc/issues/2437
 Sign extension after selection: independent implementation in FTLC 0.5.11 (MIT with runtime exception). Report by tejasPhaveri, https://github.com/rysana-os/ftlc/issues/2430
+Narrow load selection: independent implementation in FTLC 0.5.11 (MIT with runtime exception). Report by tejasPhaveri, https://github.com/rysana-os/ftlc/issues/2425

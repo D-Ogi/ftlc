@@ -34,6 +34,33 @@ static int signed_low(unsigned x, unsigned half) {
     return (int)(x & (2 * half - 1)) - ((x & half) ? (int)(2 * half) : 0);
 }
 
+// Exercise equal addresses, opposite signedness and a write after the first read.
+static NOINLINE int opposite(const unsigned char* a, const unsigned char* b) {
+    unsigned x = *a, y = *b;
+    return *(const signed char*)(x > y ? a : b);
+}
+static NOINLINE void update(short* slot, short value) {
+    *slot = value;
+}
+static NOINLINE int changed(short* a, short* b, short* slot, int value, int call) {
+    int x = *a, y = *b;
+    short* pick = x > y ? a : b;
+    if (call) update(slot, (short)value);
+    else *slot = (short)value;
+    return *pick;
+}
+static NOINLINE int branch(const unsigned short* a, const unsigned short* b, int take) {
+    const unsigned short* pick;
+    if (take) {
+        if (*a < 10) return -1;
+        pick = a;
+    } else {
+        if (*b < 20) return -2;
+        pick = b;
+    }
+    return *pick;
+}
+
 int main(void) {
     signed char s8[129];
     unsigned char u8[129];
@@ -70,6 +97,20 @@ int main(void) {
                 else if (s16[j] > expected) expected = s16[j];
             }
             if (mixed(s16, 129, wide, which) != signed_low((unsigned)expected, 32768)) return 6;
+        }
+    }
+    for (unsigned i = 0; i < 65536; ++i) {
+        unsigned char x = (unsigned char)i, y = (unsigned char)(i >> 8);
+        if (opposite(&x, &y) != signed_low(x > y ? x : y, 128)) return 7;
+        unsigned short lhs = (unsigned short)i, rhs = (unsigned short)(65535 - i);
+        if (branch(&lhs, &rhs, 1) != (lhs < 10 ? -1 : (int)lhs)) return 8;
+        if (branch(&lhs, &rhs, 0) != (rhs < 20 ? -2 : (int)rhs)) return 9;
+        for (int path = 0; path < 4; ++path) {
+            short a = (short)i, b = (short)(65535 - i);
+            int hit = (a > b) == ((path & 1) != 0);
+            int value = (int)i + 32768;
+            int expected = hit ? signed_low((unsigned)value, 32768) : a > b ? a : b;
+            if (changed(&a, &b, path & 1 ? &a : &b, value, path & 2) != expected) return 10;
         }
     }
     return 0;
