@@ -31,6 +31,11 @@ For block-scope extern declarations, run
 clang-cl and llvm-nm on PATH. The test compares symbol names in the two
 object files. It includes nested linkage specifications and deferred bodies.
 
+Local classes use a translation-unit ordinal in object-local symbols.
+Run `python tests/windows-local-names.py ..\stage2\ftlc-win64.exe` to
+compare repeated objects and link three different local destructors with
+the same class name across two source files.
+
 ## Experimental C++ exceptions between FTLC objects
 
 To pass exceptions between separately compiled C++ files, use

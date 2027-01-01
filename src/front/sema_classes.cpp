@@ -2946,6 +2946,10 @@ Type* Parser::class_body(Type* st, u32 name) {
           mark_ntmpls = sd->nested_templates.size();
     sd->user_class = cxx() && !in_runtime();
     sd->local_class = fn_ != nullptr;
+#if defined(FTL_ABI_WIN64)
+    // Assign once in parse order. Anonymous classes need a number too.
+    if (sd->local_class && !sd->coff_local_id) sd->coff_local_id = ++coff_local_classes_;
+#endif
     auto flush_access = [&] {
         if (acc && sd->user_class) {
             for (usize i = mark_fields; i < sd->fields.size(); ++i) sd->nonpub.push_back({sd->fields[i].name, acc});

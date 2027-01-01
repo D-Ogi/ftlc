@@ -357,6 +357,7 @@ struct StructDef {
     Vec<Pair<u32, Var*>> sec_vtbls;
     Vec<Pair<u32, u32>> itanium_sec_offs;
 #if defined(FTL_ABI_WIN64)
+    u32 coff_local_id = 0;
     bool has_uuid = false;
     u8 uuid[16] = {};
 #endif

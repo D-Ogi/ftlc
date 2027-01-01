@@ -1066,6 +1066,7 @@ class Parser : TokenCursor, ParseState, SoftState {
 #if defined(FTL_ABI_WIN64)
     Expr* uuidof_object(Type* t, SrcLoc loc);
     UnorderedMap<StructDef*, Var*> class_uuids_;
+    u32 coff_local_classes_ = 0;
 #endif
     Func* dyn_typeid_ = nullptr;
     String mangle(Type* t);

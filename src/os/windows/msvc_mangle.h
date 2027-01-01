@@ -245,7 +245,7 @@ struct MsvcMangler {
         }
         if (sd->local_class) {
             out += "?L_";
-            out += std::to_string(reinterpret_cast<uintptr_t>(sd));
+            out += std::to_string(sd->coff_local_id);
             out += '@';
         }
         if (sd->outer && sd->outer->sd) {
