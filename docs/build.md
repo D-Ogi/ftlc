@@ -1,5 +1,7 @@
 # Build from source
 
+For Windows x64, see [Build the Windows compilers and link a DLL](windows-coff.md).
+
 With an installed `ftlc` on x86-64 Linux, from the release's top directory (on another machine see
 [other targets](#other-targets)):
 

@@ -46,6 +46,15 @@ String drop_ext(StringView path) {
 }
 String source_stem(StringView path) { return drop_ext(path.substr(path.rfind('/') + 1)); }
 
+// The register convention and long width are selected when building the compiler.
+#if defined(FTL_ABI_WIN64)
+static_assert(Ftl::target_os_windows && Ftl::target_is_x64);
+constexpr bool win64_objects = true;
+#else
+constexpr bool win64_objects = false;
+#endif
+String object_name(StringView in) { return source_stem(in) + (win64_objects ? ".obj" : ".o"); }
+
 String make_quote(StringView s) {
     String r;
     for (usize i = 0; i < s.size(); ++i) {
@@ -420,6 +429,7 @@ static u64 target_attr_isa_x64(StringView spec) {
 #endif
 
 String target_triple() {
+    if (win64_objects) return "x86_64-pc-windows-msvc";
     const char* wasm = Ftl::target_ptr_size == 8 ? "wasm64" : "wasm32";
     String arch = Ftl::per_arch<const char*>("x86_64", Ftl::target_os_macos ? "arm64" : "aarch64", wasm);
     const char* os = Ftl::target_os_linux ? "-linux-gnu" : Ftl::target_os_macos ? "-apple-darwin" : "-wasi";
@@ -428,7 +438,8 @@ String target_triple() {
 
 void print_version(FILE* to) {
     const char* stamp = std::getenv("FTLC_BUILD_STAMP") && *FTLC_VERSION_FULL ? FTLC_VERSION_FULL : nullptr;
-    std::fprintf(to, "ftlc %s (%s%s)%s%s\n", ftlc_public_version, Ftl::target_name().c_str(),
+    std::fprintf(to, "ftlc %s (%s%s%s)%s%s\n", ftlc_public_version, Ftl::target_name().c_str(),
+                 win64_objects ? ", Win64 COFF" : "",
                  !(Ftl::target_is_x64 && Ftl::target_os_linux) ? ", experimental" : "", stamp ? ", build " : "",
                  stamp ? stamp : "");
 }
@@ -469,8 +480,13 @@ String program_name() { return cross_compiler ? "ftlc-" + Ftl::target_name() : S
 
 constexpr Pair<const char*, const char*> help_topics[] = {
     {"output",
+#if defined(FTL_ABI_WIN64)
+     "-o <file>\twrite the object to <file>\n"
+     "-c, --coff\twrite Win64 COFF objects for an external linker\n"
+#else
      "-o <file>\twrite the program to <file> (default: a.out)\n"
      "-c\tcompile only: one .o file per source file\n"
+#endif
      "-S\twrite an assembly listing (.s)\n"
      "-g\tadd debug information (-O0 unless -O is given)\n"
      "-E\tpreprocess only, to standard output\n"
@@ -730,9 +746,13 @@ String help_lines(StringView text, bool c) {
         String a = name + " " + args;
         out += String(H) + first + R + a + String(a.size() < 30 ? 30 - a.size() : 2, ' ') + D + desc + R + "\n";
     };
-    use("Usage:  ", "[options] <files>...", Ftl::target_os_windows ? "compile and link a program (a.exe)"
-                                                                     : "compile and link a program (a.out)");
-    use("        ", "run <file> [args]...", "compile and run it (also a #! script)");
+    if (win64_objects) {
+        use("Usage:  ", "-c [options] <files>...", "compile Win64 objects (.obj)");
+    } else {
+        use("Usage:  ", "[options] <files>...", Ftl::target_os_windows ? "compile and link a program (a.exe)"
+                                                                       : "compile and link a program (a.out)");
+        use("        ", "run <file> [args]...", "compile and run it (also a #! script)");
+    }
     use("        ", "help [<topic>]", "more options and details");
     use("        ", "upgrade [<version>]", "get the newest version, or <version>");
     use("        ", "install <tool>...", "add a tool: ts (TypeScript, FTL TS)");
@@ -743,10 +763,15 @@ String help_lines(StringView text, bool c) {
     String first = !Ftl::target_os_unix && !Ftl::target_os_windows
                        ? name + " -o hello.wasm hello.c && wasmtime run hello.wasm"
                        : name + " hello.c" + run_it;
-    out += String("\n") + H + "Examples:" + R + "\n  " + first + "\n  " + name + " -Wall -o app main.cpp util.cpp\n";
+    if (win64_objects)
+        out += String("\n") + H + "Examples:" + R + "\n  " + name + " --coff hello.c -o hello.obj\n";
+    else
+        out += String("\n") + H + "Examples:" + R + "\n  " + first + "\n  " + name + " -Wall -o app main.cpp util.cpp\n";
     out += String("\n") + H + "Common options:" + R + "\n";
-    out += help_lines(String("-o <file>\twrite the program to <file> (default: ") + exe + ")\n"
-                          "-c\tcompile only: one .o file per source file\n"
+    out += help_lines((win64_objects ? String("-o <file>\twrite the object to <file>\n"
+                                               "-c, --coff\twrite Win64 COFF objects for an external linker\n")
+                                    : String("-o <file>\twrite the program to <file> (default: ") + exe + ")\n"
+                                             "-c\tcompile only: one .o file per source file\n") +
                           "-O0\tno optimization: the fastest build\n"
                           "-O3\tfull optimization (the default)\n"
                           "-g\tadd debug information (-O0 unless -O is given)\n"
@@ -1001,14 +1026,14 @@ Options parse_args(int argc, char** argv) {
             o.opt_level = a.find_first_not_of('0', 2) == String::npos ? 0 : 3, level_given = true;
         else if (a == "-o" && i + 1 < argc) o.output = argv[++i], o.output_set = true;
         else if (a.starts_with("-o") && a.size() > 2) o.output = a.substr(2), o.output_set = true;
-        else if (a == "-c") {
+        else if (a == "-c" || a == "--coff" || a == "--elf-obj") {
+            if (a == "--coff" && !win64_objects)
+                option_error("--coff requires an x64 Windows compiler built with FTL_ABI_WIN64");
+            if (a == "--elf-obj" && !(Ftl::target_os_linux && Ftl::target_is_x64))
+                option_error("--elf-obj requires an x64 Linux target");
             o.compile_only = true;
-#if defined(FTL_ABI_WIN64)
-            o.coff = true;
-#endif
-        } else if (a == "--coff") o.compile_only = true, o.coff = true;
-        else if (a == "--elf-obj") o.compile_only = true, o.coff = true;
-        else if (a == "-fshort-wchar") o.short_wchar = true;
+            o.coff = win64_objects || a == "--elf-obj" || o.coff;
+        } else if (a == "-fshort-wchar") o.short_wchar = true;
         else if (a == "-fno-short-wchar") o.short_wchar = false;
         else if (a == "-fno-use-init-array") o.elf_use_ctors = true;
         else if (a == "-fuse-init-array") o.elf_use_ctors = false;
@@ -1076,7 +1101,7 @@ Options parse_args(int argc, char** argv) {
                 if (Ftl::target_can_pie && (flag == "-pie" || flag == "--pie" || flag == "-static-pie" || flag == "-pic-executable" || flag == "--pic-executable")) o.link.pie = true, pie_flag = a;
                 if (Ftl::target_can_pie && (flag == "-no-pie" || flag == "--no-pie")) o.link.pie = false;
                 if (flag == "-shared" || flag == "--shared" || flag == "-Bshareable")
-                    option_error("'%s': FTLC does not build shared libraries (it writes executables only)", a.c_str());
+                    option_error("'%s': FTLC does not link shared libraries", a.c_str());
                 if (Ftl::target_os_windows && (stack_size || flag == "--stack" || flag.starts_with("--stack="))) {
                     String n(stack_size ? flag : flag.substr(min<usize>(8, flag.size())));
                     stack_size = flag == "--stack";
@@ -1348,8 +1373,7 @@ Options parse_args(int argc, char** argv) {
         else if (a == "--param" && i + 1 < argc) ++i;
         else if (a.starts_with("--param=")) continue;
         else if (a == "-shared")
-            option_error("'%s': FTLC does not build shared libraries (it writes executables only)",
-                         a.c_str());
+            option_error("'%s': FTLC does not link shared libraries", a.c_str());
         else if (a == "-pg" || a == "--coverage")
             option_error("'%s': FTLC does not support profiling or coverage",
                        a.c_str());
@@ -1404,6 +1428,8 @@ Options parse_args(int argc, char** argv) {
     }
     if (stack_size) option_error("'--stack': expected --stack,<bytes>");
     if (o.inputs.empty()) usage("no input files", nullptr, true);
+    if (win64_objects && !o.compile_only && !o.preprocess && !o.syntax_only && !o.assembly && !o.emit_ir)
+        option_error("this Win64 build emits objects only: use --coff or -c and an external linker");
     for (usize k = 0; k < o.inputs.size(); ++k) {
         StringView in = o.inputs[k];
         usize slash = in.rfind('/');
@@ -3448,7 +3474,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         } else if (opt.output_set && opt.output != "-") write_whole(opt.output, pp_text.out);
         else write_stdout(pp_text.out);
         if (opt.deps) {
-            String obj = source_stem(opt.input) + ".o";
+            String obj = object_name(opt.input);
             write_deps((opt.dep_target.empty() ? make_quote(obj) : opt.dep_target) + ": " + make_quote(opt.input), deps,
                        opt.output_set && opt.output != "-" ? StringView(opt.output) : StringView(obj));
         }
@@ -3710,7 +3736,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (facts) IR::Facts::on = true, IR::Facts::begin(mod);
     String kept;
     bool same_program = false;
-    if (cache_session && !opt.emit_ir && undefined_uses.empty() && !co.debug && !inline_notes
+    if (cache_session && !opt.coff && !opt.emit_ir && undefined_uses.empty() && !co.debug && !inline_notes
         && IR::module_key(mod, cache_session->program)) {
         Hasher h;
         h.field("ftlc program 1").field(cache_session->funcs.salt);
@@ -3779,7 +3805,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         if (opt.output == "-") write_stdout(listing);
         else write_whole(opt.output, listing);
         if (opt.deps) {
-            String named = opt.output_set && opt.output != "-" ? opt.output : source_stem(opt.input) + ".o";
+            String named = opt.output_set && opt.output != "-" ? opt.output : object_name(opt.input);
             write_deps((!opt.dep_target.empty() ? opt.dep_target : make_quote(named)) + ": " + make_quote(opt.input), deps,
                        named);
         }
@@ -3789,20 +3815,20 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (cache_session) cache_session->inputs_done();
     String exe_bytes;
     const char* out_path = (opt.coff && object) ? object : opt.output.c_str();
-    if (reuse_program && !opt.coff) {
+    if (reuse_program) {
         Ftl::write_output_file(out_path, {StringView(kept)}, true);
         exe_bytes = std::move(kept);
     } else {
         if (cache_session) Ftl::output_copy = &exe_bytes;
         exe.write(out_path);
         Ftl::output_copy = nullptr;
-        if (!opt.coff && same_program && exe_bytes != kept) {
+        if (same_program && exe_bytes != kept) {
             BuildCache::discard_program(*cache_session->config, cache_session->program);
             fatal("FTLC_CACHE_VERIFY: the executable kept for an equal program differs from a new one");
         }
-        if (!opt.coff && same_program) std::fprintf(stderr, "program cache: the same program (verified)\n");
+        if (same_program) std::fprintf(stderr, "program cache: the same program (verified)\n");
     }
-    if (cache_session) cache_session->wrote('x', out_path, std::move(exe_bytes));
+    if (cache_session) cache_session->wrote(opt.coff ? 'f' : 'x', out_path, std::move(exe_bytes));
     {
         Vec<String> outputs;
         if (opt.output != "/dev/null" || !opt.plugin_out.empty()) {
@@ -4081,7 +4107,7 @@ int main_on_large_stack(int argc, char** argv) {
     Options opt = parse_args(wp.argc, wp.argv);
     catch_crashes(opt.inputs);
     if (wp.source_dep_target && opt.deps && opt.input)
-        opt.dep_target = make_quote(source_stem(opt.input) + ".o");
+        opt.dep_target = make_quote(object_name(opt.input));
     BuildCache::Config cache_cfg = BuildCache::config(cache_flag);
     Hash128 key, pack_key, related[2];
     if (cache_cfg.enabled && cache_key(opt, argc, argv, cache_cfg, key, pack_key, &related)) {
@@ -4165,7 +4191,7 @@ static int source_jobs(const Options& o, const Vec<const char*>& sources) {
         struct stat st;
         if (StringView(in) == "-" || stat(in, &st) != 0 || !S_ISREG(st.st_mode)) return 1;
         if (o.syntax_only) continue;
-        String path = source_stem(in) + (o.coff ? ".obj" : ".o");
+        String path = object_name(in);
         if (!outputs.insert(path).second) return 1;
         if (lstat(path.c_str(), &st) == 0 ? !S_ISREG(st.st_mode) || st.st_nlink != 1 : errno != ENOENT) return 1;
     }
@@ -4380,7 +4406,8 @@ int compile_main(Options& opt) {
             usage("cannot specify '-o' with '-c' and several files", nullptr);
         }
         auto one = [&](const char* in) {
-            String out = opt.output_set ? opt.output : source_stem(in) + (opt.coff ? ".obj" : ".o");
+            String out = opt.output_set ? opt.output : object_name(in);
+            if (opt.coff) opt.output = out;
             Vec<Unit> units;
             units.push_back(unit_from_source(opt, in));
             opt.input = in;

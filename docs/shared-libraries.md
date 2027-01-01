@@ -1,5 +1,8 @@
 # Shared libraries (experimental)
 
+To produce a Windows DLL, compile Win64 objects with the [COFF build](windows-coff.md)
+and link them with an external linker. The `-shared` option is still unsupported.
+
 A program can open a shared library with `dlopen` and call its functions: a graphics driver, BLAS, a plugin, a library
 that exists only as a binary. `<dlfcn.h>` has `dlopen`, `dlsym`, `dlclose`, `dlerror` and `dladdr` on every target.
 
