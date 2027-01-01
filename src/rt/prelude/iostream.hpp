@@ -7,6 +7,9 @@ inline ostream& (*__ftl_put_pad_p)(ostream& o, const char* s, long n, long pfx, 
 inline void (*__ftl_ios_fail_p)() = nullptr;
 inline char (*__ftl_loc_ct)(const locale& l, char c, char d, bool widen);
 inline const unsigned short* (*__ftl_loc_tab)(const locale& l);
+#if defined(_WIN64)
+inline int __ftl_ios_next_slot = 4;
+#endif
 class ios_base {
  public:
   typedef int fmtflags;
@@ -42,7 +45,11 @@ class ios_base {
   }
   locale getloc() const { return __loc; }
   locale imbue(const locale& l) { locale o = __loc; __loc = l, __lc = l.__r != nullptr, __slow = (__slow & ~1) | __lc; __call(imbue_event); return o; }
+#if defined(_WIN64)
+  static int xalloc() { return __ftl_afetch<0>(&__ftl_ios_next_slot, 1); }
+#else
   static int xalloc() { static int n = 4; return __ftl_afetch<0>(&n, 1); }
+#endif
   long& iword(int i) { return __slot(i)->w; }
   void*& pword(int i) { return __slot(i)->p; }
   void register_callback(event_callback f, int i) { __cbs = new __cb{f, i, __cbs}; }
@@ -2090,9 +2097,16 @@ inline __ftl_stdinbuf* __ftl_inbuf() {
   static __ftl_stdinbuf b;
   return &b;
 }
+#if defined(_WIN64)
+// One CRT-backed implementation supplies the output streams for all objects.
+extern ostream cout;
+extern ostream cerr;
+extern ostream clog;
+#else
 inline ostream cout(&__ftl_outbuf_obj);
 inline ostream cerr(__ftl_errbuf(), ostream::__std_err{&cout});
 inline ostream clog(__ftl_errbuf());
+#endif
 inline istream cin(__ftl_inbuf(), &cout);
 
 struct __ftl_setw { int n; };

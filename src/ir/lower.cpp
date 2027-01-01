@@ -711,10 +711,29 @@ class Lowerer {
                 bool synth = !g->vtbl_cls && !g->guarded_var && (gn.empty() || gn.starts_with("__ftl_") || gn.starts_with("__nttp") || gn.starts_with(".")
                     || gn.find("::__ftl_") != StringView::npos);
                 gl.coff_external_undef = g->undefined || g->weak_undef;
+#if defined(FTL_ABI_WIN64)
+                // Object files share the hosted output streams. Never resolve
+                // them to MSVC's different standard library object layout.
+                if (g->runtime && (gn == "cout" || gn == "cerr" || gn == "clog")) {
+                    gl.mangled = "__ftlc_win64_" + String(gn);
+                    gl.coff_external_undef = true;
+                }
+#endif
                 gl.coff_internal = !gl.coff_external_undef
                     && (tu_local || synth || g->runtime || g->internal_linkage || g->header_static != 0 || (g->const_image && !g->is_inline));
                 gl.coff_comdat = !gl.coff_internal && !gl.coff_external_undef && (g->is_inline || g->vtmpl != nullptr);
                 gl.coff_force_emit = g->force_emit;
+#if defined(FTL_ABI_WIN64)
+                // A stream can be configured by a different translation unit
+                // than the one that uses it. Keep the lazy hooks and slot
+                // counter shared, without requiring the whole runtime.
+                if (g->runtime && (gn == "__ftl_ios_next_slot" || gn == "__ftl_ios_fail_p"
+                                   || gn == "__ftl_tie_flush_p" || gn == "__ftl_put_pad_p")) {
+                    gl.name = "__ftlc_win64_" + String(gn.substr(6));
+                    gl.coff_internal = false;
+                    gl.coff_comdat = true;
+                }
+#endif
             }
             mod.lazy_guards |= g->lazy_guard;
             for (auto& r : g->crelocs()) {

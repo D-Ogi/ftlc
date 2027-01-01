@@ -203,6 +203,28 @@ with 64-bit counts. It links two unreferenced C-linkage selectany constants
 from C++ with a separate C reader. Other C++ templates, overloads and
 class ABIs require separate tests before using a library across compilers.
 
+## Narrow output streams in Win64 objects
+
+Compile `src/os/windows/sdk_streams.cpp` once with the same Win64 FTLC
+compiler and exception options as the application. Link its object first,
+before objects that write to standard streams in global constructors.
+The CRT runs these constructors in link order. The provider belongs to
+one executable or DLL. Do not pass C++ stream objects across this boundary
+or use the MSVC C++ stream objects in its place.
+
+The provider connects `std::cout` to standard output, and `std::cerr` and
+`std::clog` to standard error. Each stream has one address in the image.
+Without the provider, calls that use these streams must fail at link time.
+This module does not supply standard input, wide streams or a full locale
+implementation. It does not change the whole-program compiler.
+
+Run `python tests/windows-output-streams.py ..\stage2\ftlc-win64.exe`
+to check constructor output, ties, padding across objects, embedded zeros,
+unique stream slots and both output channels. The test also checks the
+link failure without the provider and a stream exception raised in a
+different object from the one that set the mask. Link synchronization.lib
+if the exception path needs the Windows address wait functions.
+
 ## Temporary storage in Win64 objects
 
 Direct calls to `_alloca` with the Windows signature use the compiler's
