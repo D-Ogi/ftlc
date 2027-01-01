@@ -59,6 +59,12 @@ object reuse and rejected combinations. It covers a subset of the ABI.
 Windows SDK headers, inline assembly, C++ exceptions and unwind information
 need separate validation for each application.
 
+The optimizer test runs a generated bidirectional sequence across the
+signed and unsigned 32-bit boundaries with both compilers. It runs the
+list and coroutine tests with the whole-program compiler. For these
+tests, the Win64 object compiler checks compilation only. Linking a
+coroutine requires the corresponding runtime.
+
 ## Windows SDK headers for C
 
 The Win64 compiler accepts a subset of the MSVC and Windows SDK headers.

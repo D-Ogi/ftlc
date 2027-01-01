@@ -44,11 +44,13 @@ with tempfile.TemporaryDirectory(prefix="ftlc opt ") as folder:
                 else:
                     run(*case, "-o", binary)
                     run(binary)
-            for src in (tables, narrow, cpp, strings):
+            for src, standard in ((tables, "-std=c++20"), (narrow, "-std=c11"),
+                                  (cpp, "-std=c++20"), (strings, "-std=c++20"),
+                                  (tests / "enumerate-wide.cpp", "-std=c++23")):
                 if coff and src == strings:
                     # The exception and storage checks use the whole-program runtime.
                     continue
-                cmd = [*flags, opt, "-std=c11" if src == narrow else "-std=c++20"]
+                cmd = [*flags, opt, standard]
                 if src == cpp:
                     cmd.append("-DTEST_STD_MAX")
                 if coff:
