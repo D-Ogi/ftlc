@@ -1,0 +1,92 @@
+"""Check the out-of-line x64 SDK subset with an independent C caller."""
+from pathlib import Path
+import subprocess as sp
+import sys
+import tempfile
+
+compiler = Path(sys.argv[1]).resolve(strict=True)
+source = Path(__file__).resolve().parents[1] / "src/os/windows/sdk_compat.c"
+client = r"""
+#include <windows.h>
+#include <intrin.h>
+#include <math.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#include <limits.h>
+
+long exchange32(volatile long*,long) __asm__("_InterlockedExchange");
+long compare32(volatile long*,long,long) __asm__("_InterlockedCompareExchange");
+long long compare64(volatile long long*,long long,long long) __asm__("_InterlockedCompareExchange64");
+long or32(volatile long*,long) __asm__("_InterlockedOr");
+long inc32(volatile long*) __asm__("_InterlockedIncrement");
+unsigned long long read64(unsigned long) __asm__("__readgsqword");
+float round32(float) __asm__("__roundf");
+
+enum { workers = 8, rounds = 25000 };
+static volatile long count, mask;
+static volatile long long total;
+static DWORD WINAPI run_worker(void *arg) {
+    long bit = 1L << (uintptr_t)arg;
+    if (or32(&mask, bit) & bit) return 1;
+    if ((void*)(uintptr_t)read64(offsetof(NT_TIB, Self)) != NtCurrentTeb()) return 2;
+    for (int i = 0; i < rounds; ++i) {
+        long k = inc32(&count);
+        if (k < 1 || k > rounds*workers) return 3;
+        long long old = compare64(&total, 0, 0);
+        for (;;) {
+            long long got = compare64(&total, old + 1, old);
+            if (got == old) break;
+            old = got;
+        }
+    }
+    return 0;
+}
+int main(void) {
+    volatile long x = 5;
+    volatile long long y = 0x1234567887654321LL;
+    if (exchange32(&x, -2) != 5 || x != -2) return 1;
+    if (compare32(&x, 7, 3) != -2 || x != -2) return 2;
+    if (compare32(&x, 7, -2) != -2 || x != 7) return 3;
+    if (or32(&x, 0x60) != 7 || x != 0x67) return 4;
+    x = LONG_MAX;
+    if (inc32(&x) != LONG_MIN || x != LONG_MIN) return 5;
+    if (compare64(&y, 3, 0x87654321LL) != 0x1234567887654321LL || y != 0x1234567887654321LL) return 6;
+    if (compare64(&y, -1, 0x1234567887654321LL) != 0x1234567887654321LL || y != -1) return 7;
+    const float values[] = {-2.5f,-1.5f,-0.5f,-0.4f,-0.0f,0.0f,0.4f,0.5f,1.5f,2.5f,8388609.f,INFINITY,-INFINITY,NAN};
+    for (unsigned i = 0; i < sizeof(values) / sizeof(*values); ++i) {
+        float a = round32(values[i]), b = roundf(values[i]);
+        if (memcmp(&a, &b, sizeof(a)) && !(isnan(a) && isnan(b))) return 8;
+    }
+    HANDLE h[workers];
+    for (int i = 0; i < workers; ++i) {
+        h[i] = CreateThread(NULL, 0, run_worker, (void*)(uintptr_t)i, 0, NULL);
+        if (!h[i]) return 9;
+    }
+    if (WaitForMultipleObjects(workers, h, TRUE, 15000) != WAIT_OBJECT_0) return 10;
+    for (int i = 0; i < workers; ++i) {
+        DWORD code;
+        if (!GetExitCodeThread(h[i], &code) || code) return 11;
+        CloseHandle(h[i]);
+    }
+    printf("count %ld total %lld mask %ld\n", count, total, mask);
+    return count == workers*rounds && total == count && mask == (1L<<workers)-1 ? 0 : 12;
+}
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    def run(*cmd):
+        sp.run(cmd, check=True, cwd=tmp, timeout=30)
+    Path(tmp, "client.c").write_text(client)
+    run("clang-cl", "/nologo", "/O2", "/MT", "/c", "client.c")
+    syms = sp.check_output(["llvm-nm", "--undefined-only", "client.obj"], cwd=tmp, text=True)
+    names = {line.split()[-1] for line in syms.splitlines() if line.strip()}
+    for sym in ("_InterlockedExchange", "_InterlockedCompareExchange", "_InterlockedCompareExchange64",
+                "_InterlockedOr", "_InterlockedIncrement", "__readgsqword", "__roundf"):
+        if sym not in names:
+            raise RuntimeError(f"Caller did not reference {sym}")
+    for opt in ("-O0", "-O3"):
+        run(compiler, opt, "--cache=off", "-D_WIN64", "-D_M_X64=100", "-c", source, "-o", "runtime.obj")
+        run("clang-cl", "/nologo", "-fuse-ld=lld", "client.obj", "runtime.obj", "/Fecheck.exe")
+        run(Path(tmp, "check.exe"))
+        print(opt, "Win64 runtime checks passed")

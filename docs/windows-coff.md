@@ -26,6 +26,33 @@ python build-windows.py ..\stage1\ftlc.exe ..\stage2
   The compiler rejects `-fx87-long-double` for this ABI.
   Link these objects externally. The object build rejects whole-program linking.
 
+For block-scope extern declarations, run
+`python tests/windows-block-extern.py ..\stage2\ftlc-win64.exe` with
+clang-cl and llvm-nm on PATH. The test compares symbol names in the two
+object files. It includes nested linkage specifications and deferred bodies.
+
+## Optional x64 SDK calls
+
+Some Windows headers expect the compiler to inline SDK functions. The
+Win64 object compiler can instead call functions in a separate object.
+Compile it once if the link needs those functions. Keep it out of builds
+that already provide them.
+
+```powershell
+..\stage2\ftlc-win64.exe -O3 -D_WIN64 -D_M_X64=100 -c src/os/windows/sdk_compat.c -o sdk_compat.obj
+python tests/windows-sdk-compat.py ..\stage2\ftlc-win64.exe
+```
+
+This object implements the 32-bit exchange, increment and bitwise OR calls
+and the 32-bit and 64-bit compare-exchange calls with sequentially consistent
+atomic operations. It also provides the x64 GS read and the C++ library
+helper `__roundf`. Link the C runtime for `roundf`. Use the same CRT choice
+for the whole application. The test needs clang-cl, lld-link and llvm-nm.
+It checks the external references in the caller, return values, rounding,
+the current thread pointer and counters shared by eight threads at two
+optimization levels. This is a functional test. Out-of-line calls add
+overhead compared with native intrinsics.
+
 ## Link a C DLL
 
 Use a shell with `lld-link` on PATH. This leaf function needs no CRT startup,
