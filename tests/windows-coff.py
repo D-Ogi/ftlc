@@ -160,6 +160,43 @@ int main(void) {
     run(root / "read.exe")
     print("C++ selectany definitions OK")
 
+    (root / "caller.c").write_text(r"""
+typedef unsigned long long Size;
+int storage(Size, int);
+int inspect(unsigned char *p, unsigned char *q, unsigned char *r, Size n, int level) {
+    if (p[0] != 17 || p[n - 1] != 38 || q[n] != 71 || r[0] != 42) return 1;
+    p[0] = 3;
+    return level ? storage(n + 3, level - 1) : 0;
+}
+int main(void) {
+    if (storage(0, 0)) return 1;
+    for (int i = 0; i < 128; ++i)
+        if (storage(65536 + i, 2)) return 2;
+    return 0;
+}
+""", encoding="ascii")
+    storage = Path(__file__).with_name("windows-alloca.c").read_bytes()
+    for lang in ("c", "cpp"):
+        source = "storage." + lang
+        (root / source).write_bytes(storage)
+        for opt in ("-O0", "-O3"):
+            run(coff, "--cache=off", opt, "-c", source, "-o", "storage.obj")
+            run("clang-cl", "/nologo", "/O2", "/MT", "-fuse-ld=lld",
+                "caller.c", "storage.obj", "/Festorage.exe")
+            run(root / "storage.exe")
+    (root / "other.c").write_text("int _alloca(int); int test(int i) { return _alloca(i); }")
+    (root / "definition.c").write_text(r"""
+int test(int);
+int _alloca(int n) { return n + 2; }
+int main(void) { return test(40) != 42; }
+""", encoding="ascii")
+    run(coff, "--cache=off", "-c", "other.c", "-o", "other.obj")
+    run(coff, "--cache=off", "-c", "definition.c", "-o", "definition.obj")
+    run("clang-cl", "/nologo", "-fuse-ld=lld", "other.obj", "definition.obj",
+        "/Feother.exe", "/link", "/defaultlib:libcmt", "/defaultlib:oldnames")
+    run(root / "other.exe")
+    print("C and C++ temporary storage OK")
+
     # The cache must restore an object, even with no main function.
     obj = root / "cached.obj"
     for i in range(2):

@@ -3997,7 +3997,7 @@ Expr* Parser::finish_move(Expr* x, const MoveSyntax& syntax, SrcLoc loc) {
 
 bool Parser::builtin_call_name(StringView name) {
 #if defined(FTL_ABI_WIN64)
-    if (name == "__va_start") return true;
+    if (name == "__va_start" || name == "_alloca") return true;
 #endif
     static constexpr StringView exact[] = {
         "ATOMIC_VAR_INIT", "CMPLX", "CMPLXF", "CMPLXF128", "CMPLXL", "_BitScanForward", "_BitScanForward64", "_BitScanReverse", "_BitScanReverse64", "_Generic", "__analysis_assume", "__assume", "__debugbreak", "__ftl_assert_off", "__ftl_own_swap", "__noop", "abs", "alloca", "assert",
@@ -4019,10 +4019,19 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
     auto user_defined = [&](u32 sym) {
         const Entry* e = lookup(sym);
         if (e && e->kind == EntryKind::Template) return !in_runtime() || static_cast<TemplateDef*>(e->p)->runtime;
+#if defined(FTL_ABI_WIN64)
+        if (name == "_alloca" && e && e->kind != EntryKind::Func) return true;
+#endif
         if (!e || e->kind != EntryKind::Func || in_runtime()) return false;
         const Func* f = static_cast<Func*>(e->p);
 #if defined(FTL_ABI_WIN64)
         if (name == "__va_start" && !f->body && !f->next_overload) return false;
+        if (name == "_alloca") {
+            const Type* ty = f->ty;
+            return f->body || f->next_overload || ty->variadic || ty->params.size() != 1
+                || !ty->base->is_ptr() || ty->base->base != void_type
+                || !same_type(Types::unqual(ty->params[0]), ullong_type);
+        }
 #endif
         if ((f->extern_c || name.starts_with("_BitScan")) && !f->body && !f->next_overload) return false;
         return !f->runtime;
@@ -4047,6 +4056,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
     if (peek(1).kind == Tok::LParen && (name.starts_with("__builtin_") || name == "alloca"))
         if (Expr* e = gcc_builtin(name, loc)) return e;
 #if defined(FTL_ABI_WIN64)
+    if (name == "_alloca" && peek(1).kind == Tok::LParen) return gcc_builtin("alloca", loc);
     if ((name == "__assume" || name == "__analysis_assume") && peek(1).kind == Tok::LParen) {
         next();
         skip_parens();

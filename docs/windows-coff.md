@@ -103,6 +103,19 @@ with 64-bit counts. It links two unreferenced C-linkage selectany constants
 from C++ with a separate C reader. Other C++ templates, overloads and
 class ABIs require separate tests before using a library across compilers.
 
+## Temporary storage in Win64 objects
+
+Direct calls to `_alloca` with the Windows signature use the compiler's
+allocation marks. The COFF runtime keeps a thread-local list of CRT blocks
+and frees them in reverse order on normal return. A nested call restores
+its own mark. The default alignment is 16 bytes.
+
+This is a compatibility implementation. It uses the heap and can cost more
+than native stack allocation. Do not rely on stack addresses, stack overflow
+exceptions, or cleanup across object files with longjmp, exception unwinding,
+or fiber switches. The tests cover normal C and C++ returns and nested calls
+through a separately compiled caller.
+
 ## Incremental builds on the native x64 compiler
 
 Run `python tests/shared-table-cache.py ..\stage2\ftlc.exe` to compare
