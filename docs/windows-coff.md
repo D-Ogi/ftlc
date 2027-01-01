@@ -90,6 +90,20 @@ the current thread pointer and counters shared by eight threads at two
 optimization levels. This is a functional test. Out-of-line calls add
 overhead compared with native intrinsics.
 
+For 64-bit exchange, pointer exchange or byte stores, build the separate
+memory object. It has no math or thread environment dependency. Add only
+the objects that supply missing calls.
+
+```powershell
+..\stage2\ftlc-win64.exe -O3 -D_WIN64 -D_M_X64=100 -c src/os/windows/sdk_memory.c -o sdk_memory.obj
+python tests/windows-sdk-memory.py ..\stage2\ftlc-win64.exe
+```
+
+`_InterlockedExchange64` and `_InterlockedExchangePointer` return the old
+value and use sequentially consistent exchange. `__stosb` uses volatile
+byte stores. The test checks each exchanged value across six threads and
+compares byte fills with the C runtime, including bytes outside the range.
+
 ## Link a C DLL
 
 Use a shell with `lld-link` on PATH. This leaf function needs no CRT startup,
