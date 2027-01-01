@@ -396,6 +396,7 @@ struct LexOptions {
     bool cxx26 = false;
     i64 cxx_std = 0;
     bool coff = false;
+    bool coff_exceptions = false;
     bool short_wchar = false;
     bool no_stdincxx = false;
     u32 new_align = 16;

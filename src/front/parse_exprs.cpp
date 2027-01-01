@@ -5773,8 +5773,7 @@ Expr* Parser::primary_full() {
         Expr* v = bin(ExprKind::Add, int_type, var_ref(exc_active_, loc), var_ref(exc_parked_, loc));
         static const u32 sym_cancel = interner().intern("__ftl_co_cancel_t");
         if (const Entry* ce = lookup_in(0, sym_cancel); ce && ce->kind == EntryKind::Type) {
-            Expr* cancel = bin(ExprKind::Eq, int_type, var_ref(exc_type_, loc),
-                               int_lit(exc_type_id(static_cast<Type*>(ce->p)), int_type, loc));
+            Expr* cancel = exc_exact(exc_obj_, exc_type_, exc_type_id(static_cast<Type*>(ce->p)), loc);
             Expr* any = bin(ExprKind::Add, int_type, var_ref(exc_active_, loc), var_ref(exc_parked_, loc));
             v = bin(ExprKind::Sub, int_type, v, bin(ExprKind::LogAnd, int_type, cancel, any));
         }

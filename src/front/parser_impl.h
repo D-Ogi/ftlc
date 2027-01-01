@@ -3950,6 +3950,13 @@ class Parser : TokenCursor, ParseState, SoftState {
     bool new_may_throw() const { return try_fn_ && try_fn_ == fn_; }
     void init_exceptions();
     int exc_type_id(Type* t);
+    Vec<Var*> exc_tags_;
+    bool exc_local_type(Type* t);
+    Expr* exc_tag(int id, SrcLoc loc);
+    Expr* exc_callback(Expr* obj, SrcLoc loc);
+    Expr* exc_dispatch(Expr* obj, Expr* id, Expr* tag, SrcLoc loc);
+    Expr* exc_match(int caught, SrcLoc loc);
+    Expr* exc_exact(Var* obj, Var* type, int id, SrcLoc loc);
     bool class_ptr_catch(Type* thrown, Type* caught);
     bool catchable_base(Type* base, Type* derived);
     Expr* exc_cleanup() { return exc_destroys(exc_boundary_); }

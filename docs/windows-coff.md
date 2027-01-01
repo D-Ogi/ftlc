@@ -31,6 +31,34 @@ For block-scope extern declarations, run
 clang-cl and llvm-nm on PATH. The test compares symbol names in the two
 object files. It includes nested linkage specifications and deferred bodies.
 
+## Experimental C++ exceptions between FTLC objects
+
+To pass exceptions between separately compiled C++ files, use
+`ftlc-win64.exe -c --coff-exceptions` on **all** the C++ files, then
+link them into one executable or DLL. Rebuild all objects when the compiler
+or this option changes. The default mode still analyzes one input at a time.
+
+The option uses a private calling convention for exceptions. A single
+thread-local state is shared by the objects in the image. The object that
+creates the exception supplies a callback to match its types and destroy
+the value. The linker resolves external type tags by name. Calls without
+a visible body can now require a check and a cleanup path. This can
+increase code size, especially for code with many indirect calls.
+
+Keep exceptions inside the image. They cannot cross C entry points, DLL
+boundaries, or code that uses native Microsoft C++ exceptions. A native
+throwing operator new can still terminate the process on allocation failure.
+Use a provider built with the same FTLC option for tests of that path.
+The option does not implement Windows exception unwinding. It is not a
+complete C++ ABI. Do not rely on arbitrary pointer conversions, types
+local to inline functions, or recovery after the runtime runs out of
+storage for the exception itself.
+
+Run `python tests/windows-exceptions.py ..\stage2\ftlc-win64.exe` with
+clang-cl and lld-link on PATH. The test compiles three objects separately,
+links them in both orders and checks the handlers and destructor counts
+at two optimization levels.
+
 ## Optional x64 SDK calls
 
 Some Windows headers expect the compiler to inline SDK functions. The

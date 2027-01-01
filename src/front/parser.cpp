@@ -62,6 +62,8 @@ void Parser::link_statics_by_name() {
 
 #endif
 Program Parser::run() {
+    // Even a unit without catch or throw can own a partially built object.
+    has_exc_ |= lex_options.coff_exceptions;
     if (has_exc_) init_exceptions();
     install_diag_context();
     while (peek().kind != Tok::Eof) {

@@ -368,6 +368,7 @@ struct Options {
     bool gnu89_inline = false;
     bool compile_only = false;
     bool coff = false;
+    bool coff_exceptions = false;
     bool short_wchar = false;
     u32 new_align = 16;
     u8 elf_osabi = 0;
@@ -512,6 +513,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
 #if defined(FTL_ABI_WIN64)
      "-o <file>\twrite the object to <file>\n"
      "-c, --coff\twrite Win64 COFF objects for an external linker\n"
+     "--coff-exceptions\texperimental C++ exception propagation between FTLC objects\n"
 #else
      "-o <file>\twrite the program to <file> (default: a.out)\n"
      "-c\tcompile only: one .o file per source file\n"
@@ -1162,7 +1164,10 @@ Options parse_args(int argc, char** argv) {
             o.opt_level = a.find_first_not_of('0', 2) == String::npos ? 0 : 3, level_given = true;
         else if (a == "-o" && i + 1 < argc) o.output = argv[++i], o.output_set = true;
         else if (a.starts_with("-o") && a.size() > 2) o.output = a.substr(2), o.output_set = true;
-        else if (a == "-c" || a == "--coff" || a == "--elf-obj") {
+        else if (a == "--coff-exceptions") {
+            if (!win64_objects) option_error("--coff-exceptions requires the Win64 object compiler");
+            o.coff_exceptions = true;
+        } else if (a == "-c" || a == "--coff" || a == "--elf-obj") {
             if (a == "--coff" && !win64_objects)
                 option_error("--coff requires an x64 Windows compiler built with FTL_ABI_WIN64");
             if (a == "--elf-obj" && !(Ftl::target_os_linux && Ftl::target_is_x64))
@@ -1657,6 +1662,7 @@ Options parse_args(int argc, char** argv) {
 #endif
     if (stack_size) option_error("'--stack': expected --stack,<bytes>");
     if (o.inputs.empty()) usage("no input files", nullptr, true);
+    if (o.coff_exceptions && !o.coff) option_error("--coff-exceptions requires -c or --coff");
     if (win64_objects && o.x87_long_double == Options::Tri::On)
         option_error("-fx87-long-double is incompatible with the Win64 ABI");
     if (win64_objects && !o.compile_only && !o.preprocess && !o.syntax_only && !o.assembly && !o.emit_ir)
@@ -3850,6 +3856,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Ftl::gnu89_inline = opt.gnu89_inline;
     Ftl::fcommon = opt.link.common, Ftl::unit_common = unit_common.empty() ? nullptr : &unit_common;
     Ftl::unit_contracts = unit_contracts.empty() ? nullptr : &unit_contracts;
+    Ftl::lex_options.coff_exceptions = opt.coff_exceptions && opt.coff && (cxx || mixed);
     Ftl::macro_prefix_map = opt.macro_prefix_map;
     if (!Ftl::target_is_x64 && x87_long_double) Ftl::fatal("-fx87-long-double: the x87 80-bit type exists on x86-64 only");
 

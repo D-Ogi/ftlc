@@ -4309,6 +4309,7 @@ class Lowerer {
                     c->ops.push_back(fp_val);
                     c->block = cur_;
                     cur_->insts.push_back(c);
+                    if (prog_.coff_exceptions && e->b && e->fn->may_throw) exc_check(e->b);
                     if (reg_ret && reg_ret_dst) {
                         u32 sz = e->fn->ty->base->size;
                         Ty m = sz == 1 ? Ty::I8 : sz == 2 ? Ty::I16 : sz == 4 ? Ty::I32
@@ -4371,6 +4372,7 @@ class Lowerer {
                     c->ops.push_back(fp_val);
                     c->block = cur_;
                     cur_->insts.push_back(c);
+                    if (prog_.coff_exceptions && e->b && e->fn->may_throw) exc_check(e->b);
                     if (vec_ret) {
                         Inst* st = emit(Op::Store, Ty::None, {vals[0], c});
                         st->mem = vf->ty->base->size == 16 ? Ty::V128 : Ty::V256;

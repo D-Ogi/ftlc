@@ -897,6 +897,7 @@ struct Program {
     Var* exc_obj = nullptr;
     Var* exc_type = nullptr;
     bool has_handlers = false;
+    bool coff_exceptions = false;
     bool has_coroutines = false;
     bool has_volatile = false;
     bool volatile_seen = false;
