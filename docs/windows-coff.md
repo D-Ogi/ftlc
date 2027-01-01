@@ -90,6 +90,13 @@ wide tokens, variable arguments, 64-bit literals, selectany data, bit scans
 and NaN handling. It checks C and C++ language macros separately. A declaration
 of thread-local data checks parsing only.
 
+Run `python tests/windows-lookup.py ..\stage2\ftlc-win64.exe` with clang-cl
+and lld-link on PATH. It uses synthetic C++ declarations with `-nostdinc++`.
+It checks global and standard-library overloads in both declaration orders
+and calls the resulting objects from a separate Clang C++ file. This covers
+simple functions, a nested namespace, a variable, an enum and a struct.
+It does not establish full compatibility with an external C++ library.
+
 Run `python tests/windows-cpu.py ..\stage2\ftlc-win64.exe` with llvm-objdump,
 clang-cl and lld-link on PATH. The test compares CPU queries on one logical
 processor, checks register preservation, and inspects the cache instructions.

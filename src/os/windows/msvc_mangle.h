@@ -66,9 +66,12 @@ struct MsvcMangler {
         return sn.empty() || sn.starts_with("(tu") || sn.starts_with("(anonymous");
     }
 
-    void emit_ns_chain(u32 ns, String& out) {
+    void emit_ns_chain(u32 ns, String& out, bool in_std) {
         for (; ns; ns = p.nss_[ns].parent) {
             StringView sn = p.nss_[ns].sym ? interner().name(p.nss_[ns].sym) : StringView();
+            // The parser can represent std with a flag instead of a namespace node.
+            in_std |= p.nss_[ns].in_std;
+            if (!p.nss_[ns].parent && sn == "std") in_std = false;
             if (p.nss_[ns].inl && sn.starts_with("__")) continue;
             if (is_anon_ns(sn)) {
                 out += emit_ident("?A0x00000000");
@@ -76,6 +79,7 @@ struct MsvcMangler {
                 out += emit_ident(sn);
             }
         }
+        if (in_std) out += emit_ident("std");
     }
 
     bool is_std_runtime_struct(const StructDef* sd, const TemplateDef* td) const {
@@ -246,8 +250,8 @@ struct MsvcMangler {
         }
         if (sd->outer && sd->outer->sd) {
             emit_struct_scope(sd->outer, out);
-        } else if (sd->ns) {
-            emit_ns_chain(sd->ns, out);
+        } else if (sd->ns || sd->in_std) {
+            emit_ns_chain(sd->ns, out, sd->in_std);
         } else if (is_std_runtime_struct(sd, td)) {
             out += emit_ident("std");
         }
@@ -299,8 +303,8 @@ struct MsvcMangler {
         out += emit_ident(base);
         if (ed->cls && ed->cls->sd) {
             emit_struct_scope(ed->cls, out);
-        } else if (ed->ns) {
-            emit_ns_chain(ed->ns, out);
+        } else if (ed->ns || ed->in_std) {
+            emit_ns_chain(ed->ns, out, ed->in_std);
         } else if (ed->lib || (cc != StringView::npos && key.substr(0, cc) == "std")) {
             out += emit_ident("std");
         }
@@ -632,8 +636,8 @@ struct MsvcMangler {
         // 2. Scope (class or namespace) + closing '@'
         if (f->cls && f->cls->sd) {
             emit_struct_scope(f->cls, out);
-        } else if (f->ns) {
-            emit_ns_chain(f->ns, out);
+        } else if (f->ns || f->in_std) {
+            emit_ns_chain(f->ns, out, f->in_std);
         }
         out.push_back('@');
 
@@ -737,7 +741,7 @@ struct MsvcMangler {
                 char acc_ch = g->access == 2 ? '0' : g->access == 1 ? '1' : '2';
                 out.push_back(acc_ch);
             } else {
-                if (g->ns) emit_ns_chain(g->ns, out);
+                if (g->ns || g->in_std) emit_ns_chain(g->ns, out, g->in_std);
                 out.push_back('@');
                 out.push_back('3');
             }

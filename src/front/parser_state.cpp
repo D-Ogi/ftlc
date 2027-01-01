@@ -724,6 +724,7 @@ const Entry* Parser::lookup_q(int q, u32 sym) const {
                              && !static_cast<const TemplateDef*>(u.p)->class_fwd)
                          || (u.kind == EntryKind::Type
                              && (!class_head_name(static_cast<const Type*>(u.p), sym)
+                                 || static_cast<const Type*>(u.p)->is_enum
                                  || (static_cast<const Type*>(u.p)->is_struct()
                                      && static_cast<const Type*>(u.p)->sd->complete)))))
                     || (u.in_std && !ns_effective(u.ns) && !u.rt && u.depth == 0 && u.kind == EntryKind::Type
@@ -893,7 +894,8 @@ const Entry* Parser::lookup_in_ns(u32 ns, u32 sym, bool via_using, NsSeen* seen,
         if (ns == 0) {
             if (std_only) {
                 if (!st[i].rt && !st[i].in_std) continue;
-            } else if (!st[i].rt && st[i].in_std && !in_user_std_ && !in_runtime()) {
+            } else if (!st[i].rt && st[i].in_std && !in_runtime()
+                       && (!in_user_std_ || (lex_options.no_stdincxx && st[i].kind == EntryKind::Func))) {
                 continue;
             }
         }
@@ -1787,6 +1789,10 @@ const Entry* Parser::lookup_table(u32 sym) const {
 #else
     const Entry* e = nss_.size() > 1 ? lookup_ns_memo(st, sym) : lookup_global_entry(st);
 #endif
+    // Inside an external std header, an unqualified call finds its local overloads first.
+    if (lex_options.no_stdincxx && in_user_std_ && e && !e->depth && !e->rt && !e->in_std && !e->ns
+        && e->kind == EntryKind::Func && !in_runtime())
+        if (const Entry* own = lookup_in(0, sym, false, nullptr, true)) e = own;
     if (e && (cur_class_ || body_class_)) [[unlikely]]
         return class_scope_first(sym, e);
     return e;

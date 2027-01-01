@@ -687,6 +687,10 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
         if (entry_hidden(name, *e)) e = nullptr;
     }
 #endif
+    // An external std function must not join an unrelated global overload set.
+    if (lex_options.no_stdincxx && in_user_std_ && !user_extern_c_ && !cur_ns_ && depth() == 0
+        && !class_body_depth_ && cxx() && !in_runtime())
+        e = lookup_in(0, name, false, nullptr, true);
     if (e && c_lib_end_ && in_c_lib()) {
         if (none_of(c_lib_entries_, [&](auto& c) { return c.second.p == e->p; })) e = nullptr;
     }
