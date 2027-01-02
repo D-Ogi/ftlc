@@ -2763,7 +2763,14 @@ Func* Parser::pick_overload(const Vec<Func*>& cands, Vec<Expr*>& args, SrcLoc lo
         && !(name && interner().name(name).starts_with("operator"))) {
         Vec<Func*> user;
         for (Func* f : cands)
+#if defined(FTL_ABI_WIN64)
+            // An explicit CRT declaration belongs to the source overload set.
+            // Dropping it here lets a forwarding template call itself.
+            if (!f->runtime || (lex_options.coff && f->c_runtime && c_lib_prototyped_.contains(f)))
+                user.push_back(f);
+#else
             if (!f->runtime) user.push_back(f);
+#endif
 #if FTLC_CUDA
         const bool std_too = math_header() && std_math_name(interner().name(name)) && std_hypot3(name);
         auto of_c = [](const Func* f) {
