@@ -322,7 +322,7 @@ struct __ftl_thread* __ftl_thread_create_stack(void* (*fn)(void*), void* arg, lo
   }
   struct __ftl_thread* t = (struct __ftl_thread*)(map + size - __FTL_THREAD_ROOM);
   char* tcb = (char*)(((long)t - 64) & -align);
-  void* memset(void* d, int c, unsigned long n);
+  void* memset(void* d, int c, size_t n);
   if (reused) {
     char *z = tcb - tls, *a = (char*)(((long)z + pm) & ~pm), *b = (char*)((long)tcb & ~pm);
     if (b - a < 65536 || __builtin_syscall(__FTL_NR_madvise, (long)a, b - a, 4) < 0) a = b = z;
@@ -332,7 +332,7 @@ struct __ftl_thread* __ftl_thread_create_stack(void* (*fn)(void*), void* arg, lo
   *(char**)tcb = tcb;
   if (__builtin_ftl_stack_protector()) ((long*)tcb)[5] = ((long*)__ftl_tls_info[2])[5];
   char* block = tcb - tls;
-  void* memcpy(void* d, const void* s, unsigned long n);
+  void* memcpy(void* d, const void* s, size_t n);
   long init = __ftl_tls_info[4];
   if (init) memcpy(block + tls - init, (char*)__ftl_tls_info[0] + tls - init, (unsigned long)init);
   t->fn = fn;

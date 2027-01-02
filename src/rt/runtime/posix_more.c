@@ -981,14 +981,14 @@ void syslog(int pri, const char* f, ...) {
   va_end(ap);
 }
 #if !defined(__x86_64__)
-void* memset(void* d, int c, unsigned long n) {
+void* memset(void* d, int c, size_t n) {
   unsigned char* p = (unsigned char*)d;
   unsigned long w = (unsigned long)(unsigned char)c * 0x0101010101010101UL, i = 0;
   for (; i + 8 <= n; i += 8) __builtin_memcpy(p + i, &w, 8);
   for (; i < n; i++) p[i] = (unsigned char)c;
   return d;
 }
-void* memcpy(void* d, const void* s, unsigned long n) {
+void* memcpy(void* d, const void* s, size_t n) {
   unsigned char* a = (unsigned char*)d;
   const unsigned char* b = (const unsigned char*)s;
   unsigned long i = 0;

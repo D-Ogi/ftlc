@@ -47,7 +47,7 @@ __attribute__((noinline)) void __ftl_double_free_check(char* c, char* list) {
   for (char* q = list; q; q = __ftl_reveal(q))
     if (q == c) __ftl_heap_die("free(): double free detected\n", 29);
 }
-void* memset(void* d, int c, unsigned long n);
+void* memset(void* d, int c, size_t n);
 char* __ftl_mmap_raw(long n) {
   long r = __builtin_syscall(__FTL_NR_mmap, 0, n, 3, 34, -1, 0);
   if (r < 0 && r > -4096) return 0;
@@ -959,7 +959,7 @@ char* __ftl_um_alloc_exc(long n) {
   u = __ftl_exc_spare[__FTL_XADD4(&__ftl_exc_turn, 1) & 3] + 16;
   return (char*)memset(u, 0, 496);
 }
-void* memcpy(void* d, const void* s, unsigned long n);
+void* memcpy(void* d, const void* s, size_t n);
 void* realloc(void* p, unsigned long n) {
   if (!p) return malloc(n);
   if (!n) {

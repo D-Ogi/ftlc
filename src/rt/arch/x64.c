@@ -176,7 +176,7 @@ __attribute__((noinline)) long __ftl_rfind_any32(const char* h, long pos, const 
     b = __ftl_any32(p, S);
   }
 }
-void* memset(void* d, int c, unsigned long n) {
+void* memset(void* d, int c, size_t n) {
   char* p = (char*)d;
   unsigned long w = (unsigned long)(unsigned char)c * 0x0101010101010101UL;
   if (n >= 16) {
@@ -202,7 +202,7 @@ void* memset(void* d, int c, unsigned long n) {
   }
   return d;
 }
-void* memcpy(void* d, const void* s, unsigned long n) {
+void* memcpy(void* d, const void* s, size_t n) {
   char* a = (char*)d;
   const char* b = (const char*)s;
   if (n >= 16) {

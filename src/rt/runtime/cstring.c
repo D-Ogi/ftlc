@@ -215,7 +215,7 @@ __attribute__((pure)) int memcmp(const void* a, const void* b, unsigned long n) 
   }
   return n ? (int)x[0] - (int)y[0] : 0;
 }
-void* memmove(void* d, const void* s, unsigned long n) {
+void* memmove(void* d, const void* s, size_t n) {
   char* a = (char*)d;
   const char* b = (const char*)s;
   if ((unsigned long)(a - b) >= n)
