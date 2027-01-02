@@ -10,12 +10,19 @@ parser.add_argument("output", type=Path, help="directory for tools, generated so
 mode = parser.add_mutually_exclusive_group()
 mode.add_argument("--logic", action="store_true", help="build only the standalone Win64 logic checker")
 mode.add_argument("--logic-compiler", action="store_true", help="build the Win64 object compiler with logic checks")
+mode.add_argument("--win64-only", action="store_true", help="build only the ordinary Win64 COFF compiler")
 parser.add_argument("--plan", action="store_true", help="print build commands without writing files")
 args = parser.parse_args()
 compiler = args.bootstrap.resolve(strict=True)
 out = args.output.resolve()
 repo = Path(__file__).resolve().parent
-names = ("ftlc-logic",) if args.logic else ("ftlc-win64-logic",) if args.logic_compiler else ("ftlc", "ftlc-win64")
+names = ("ftlc", "ftlc-win64")
+if args.win64_only:
+    names = ("ftlc-win64",)
+elif args.logic:
+    names = ("ftlc-logic",)
+elif args.logic_compiler:
+    names = ("ftlc-win64-logic",)
 if compiler in (out / (name + ".exe") for name in names):
     parser.error("keep the bootstrap executable outside the output directory")
 if not args.plan:

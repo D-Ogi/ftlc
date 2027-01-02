@@ -7,7 +7,12 @@ format alone cannot change argument registers or the size of long.
 
 ## Build on Windows
 
-Run these commands from the source root in PowerShell with Python 3 and a
+For driver development with an existing bootstrap, run
+`python build-windows.py --win64-only ..\bootstrap\ftlc.exe ..\coff`.
+This skips the whole-program compiler. Use a separate output directory
+because the command leaves any existing `ftlc.exe` unchanged.
+
+For a full bootstrap, run these commands from the source root in PowerShell with Python 3 and a
 working Windows x64 FTLC 0.5.11 bootstrap. Choose a separate output directory.
 The first command produces both variants. The second rebuilds them using the
 new ordinary compiler.
