@@ -12,6 +12,12 @@ For driver development with an existing bootstrap, run
 This skips the whole-program compiler. Use a separate output directory
 because the command leaves any existing `ftlc.exe` unchanged.
 
+The Windows build uses four compiler threads by default. Set `--jobs N`
+to pass `-jN` to each bootstrap compiler invocation, including the helper
+builds. Choose a value from 1 to 256. For example, on a machine with
+16 available cores, try `--win64-only --jobs 16`. Use `--plan` to check
+the commands without building.
+
 For a full bootstrap, run these commands from the source root in PowerShell with Python 3 and a
 working Windows x64 FTLC 0.5.11 bootstrap. Choose a separate output directory.
 The first command produces both variants. The second rebuilds them using the
